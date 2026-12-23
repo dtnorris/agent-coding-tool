@@ -4,9 +4,8 @@ Status: **prototype, not qualified for real inference or ACT dispatch**.
 
 This directory is an external, explicit-opt-in launcher experiment. It does not
 modify `lib/agent_coding_tool/launcher.rb`, select a worker, change Codex's
-default, or dispatch ACT work. The proposed feature branch is
-`feature/h03-vibe-launcher-prototype`; this patch does not create or switch to
-that branch.
+default, or dispatch ACT work. Branch creation, branch selection, commits, and
+publication are separate explicit actions.
 
 ## Scope and safety boundary
 
@@ -56,21 +55,25 @@ compatibility remains untested.
 ## Files
 
 - `prototype.rb`: standalone Ruby launcher and strict evidence parser.
-- `test/prototype_test.rb`: standalone Minitest suite with generated fake Git and
-  Vibe executables. It makes no Mistral request and needs no credential.
+- `test/prototype_test.rb`: standalone Minitest suite with a strict in-process
+  fake runner and dummy executable files. It starts no child processes, makes no
+  Mistral request, and needs no credential.
 - `README.md`: this operator and validation guide.
 
 Run the focused tests from the repository root:
 
 ```sh
-ruby -Ilib:test -- examples/vibe_launcher/test/prototype_test.rb
+/usr/bin/time -p ruby -Ilib:test -- examples/vibe_launcher/test/prototype_test.rb
 ```
 
 The tests cover preflight without inference, exact argv/environment, redaction,
 success, approval mismatch, missing credential, auth failure with exactly one
 attempt, timeout, interrupt, missing/malformed exports, config drift, warnings,
 subagents, bad final output, capture truncation, dirty source, index drift,
-symlinks, project context, and unknown authorization fields.
+symlinks, project context, and unknown authorization fields. Timeout and
+interrupt examples inject result flags; they do not exercise OS deadlines,
+signals, process groups, or cleanup. Real Git/Vibe startup and CommandRunner
+behavior are outside this suite's coverage.
 
 ## Preflight and execute authority
 
@@ -120,92 +123,20 @@ and required evidence. The physical no-shell and outside-workspace probes are
 separate later gates. Do not copy the fake tests' true declarations into a real
 approval.
 
-## Patch application and validation
+## Validation
 
-The companion files are:
-
-- `h03-vibe-launcher-prototype.patch`
-- `h03-vibe-launcher-apply.json`
-
-The JSON follows ACT's `agent-coding-tool-apply/v1` contract and binds baseline
-`a237362f2549664fdc19981773ad052e006c141b`, remote
-`git@github.com:dtnorris/agent-coding-tool.git`, the exact three paths, the
-patch SHA-256, and these ordered validations:
-
-1. Standalone `ruby_test` for `examples/vibe_launcher/test/prototype_test.rb`.
-2. `bundle exec rake test:all`.
-3. `git diff --check`.
-
-Validation executes repository code with operator privileges and is not a
-sandbox. Review the actual source, Git state, patch, and validation scope first.
-
-### Separated direct-Git workflow
-
-Use this workflow when application and testing must remain separate. Stop unless
-the current branch is the separately authorized feature branch, the actual HEAD
-and remote have been reviewed, the worktree has no proposal-path changes, and
-the three destinations are absent. Baseline drift or unrelated dirty state needs
-separate review; do not clean, stash, reset, or discard it.
-
-Verify the downloaded patch hash against `patch.sha256` in the companion JSON.
-Block 1 performs inspection and application only:
-
-```bash
-cd /Users/davidnorris/code
-cd agent-coding-tool
-git status --short
-git branch --show-current
-git rev-parse HEAD
-git remote get-url origin
-git diff -- examples/vibe_launcher
-shasum -a 256 ~/Downloads/h03-vibe-launcher-prototype.patch
-git apply --check ~/Downloads/h03-vibe-launcher-prototype.patch
-git apply ~/Downloads/h03-vibe-launcher-prototype.patch
-```
-
-Block 2 performs post-application tests and inspection only. Run it separately
-after Block 1 succeeds:
-
-```bash
-cd /Users/davidnorris/code
-cd agent-coding-tool
-git status --short
-ruby -Ilib:test -- examples/vibe_launcher/test/prototype_test.rb
-bundle exec rake test:all
-git diff --check
-git diff -- examples/vibe_launcher
-git status --short
-```
-
-Stop on any mismatch or failure. Do not commit or push automatically. The
-suggested local commit message, if separately authorized after validation, is
-`Add external H03 Vibe launcher prototype`.
-
-### ACT handoff alternative
-
-Save both companion files in the same directory, then choose this route instead
-of the direct-Git blocks:
+Run the focused tests with timing, then run full acceptance and whitespace
+checks separately:
 
 ```sh
-act apply ~/Downloads/h03-vibe-launcher-apply.json
+/usr/bin/time -p ruby -Ilib:test -- examples/vibe_launcher/test/prototype_test.rb
+bundle exec rake test:all
+git diff --check
+git diff --cached --check
 ```
 
-ACT supplies independent application, validation, and optional local-commit
-prompts. It does not create or switch branches, push, open a PR, launch a worker,
-or update lifecycle state. Declining validation leaves an applied, unvalidated
-proposal. Reinvocation against an already applied patch refuses ordinary
-applicability checks. See the repository's
-[apply-handoff documentation](../../README.md#apply-a-worker-handoff) for the
-complete consent and state-preservation contract.
-
-## Verification status at production time
-
-Observed: the three destination paths were absent in the inspected MacBook
-checkout; ACT's apply parser and Rake tasks were inspected; the pinned Vibe CLI
-documentation confirms repeatable tool flags.
-
-Not run during artifact production: Ruby syntax/tests, Minitest, `git apply
---check`, patch reconstruction by Git, real Vibe preflight, physical no-shell or
-outside-directory probes, real inference, and ACT application. The MacBook's
-actual HEAD and clean/dirty state were not verified because the restricted
-shell had no Git. These are operator validation gates, not completed claims.
+The fake runner strictly rejects unexpected executables and Git/Vibe argv. Dummy
+executable files satisfy path, mode, and digest checks but are never executed.
+Real CommandRunner behavior, real Git/Vibe compatibility, physical no-shell and
+outside-workspace probes, and real inference remain separate qualification
+gates. A passing fake-runner suite is not evidence for real `--execute` approval.

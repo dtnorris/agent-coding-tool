@@ -439,7 +439,7 @@ module VibeLauncher
       @authorization_bytes = bytes
       @authorization = JSON.parse(Validate.utf8(bytes, "authorization"))
       Validate.fields(@authorization, %w[schema repository executables credential_env model prompt limits approval],
-                      "authorization")
+                      "authorization", optional: %w[approved_agents_md])
       raise Error, "wrong authorization schema" unless @authorization["schema"] == AUTHORIZATION_SCHEMA
       validate_repository_authorization
       validate_executable_authorization
@@ -447,6 +447,7 @@ module VibeLauncher
       Validate.string(@authorization["prompt"], "prompt", maximum: 65_536)
       validate_limits_authorization
       validate_approval_authorization
+      validate_approved_agents_md
       @authorization_path = path
     end
 
@@ -542,6 +543,17 @@ module VibeLauncher
       end
     end
 
+    # Validates the optional exact-byte approval for the root project instruction file.
+    def validate_approved_agents_md
+      value = @authorization["approved_agents_md"]
+      @approved_agents_md_sha256 = nil
+      return if value.nil?
+      Validate.fields(value, %w[path sha256], "approved AGENTS.md")
+      path = Validate.string(value["path"], "approved AGENTS.md path")
+      raise Error, "approved AGENTS.md path must be AGENTS.md" unless path == "AGENTS.md"
+      @approved_agents_md_sha256 = Validate.digest(value["sha256"], "approved AGENTS.md SHA-256")
+    end
+
     # Creates a previously absent mode-0700 evidence directory and its children.
     def prepare_evidence_dir
       requested = Validate.string(@requested_evidence_dir, "evidence_dir")
@@ -605,6 +617,9 @@ module VibeLauncher
         raise Error, "source entry is not a regular file: #{path}" unless stat.file? && !stat.symlink?
         [path, { "sha256" => Digest::SHA256.file(absolute).hexdigest, "mode" => stat.mode & 0o777 }]
       end
+      if @approved_agents_md_sha256 && !files.key?("AGENTS.md")
+        raise Error, "approved AGENTS.md is not tracked"
+      end
       index_after = git_index_state
       raise Error, "Git index changed during read-only inspection" unless index_after == index_before
       {
@@ -650,6 +665,9 @@ module VibeLauncher
       config = File.join(@vibe_home, "config.toml")
       File.binwrite(config, config_toml)
       File.chmod(0o600, config)
+      if @approved_agents_md_sha256
+        write_json("approved-agents-md.json", @authorization["approved_agents_md"])
+      end
     end
 
     # Runs only version and help, with no credential and no inference prompt.
@@ -1072,11 +1090,12 @@ module VibeLauncher
       replacements.reduce(value) { |text, (key, replacement)| text.gsub(key, replacement.to_s) }
     end
 
-    # Validates a portable relative path and rejects configuration/credential families.
+    # Validates a portable relative path and rejects unapproved context/credential families.
     def safe_relative(path)
       Validate.string(path, "repository relative path")
       parts = path.split("/", -1)
       valid = absolute?(path) == false && parts.all? { |part| !part.empty? && !%w[. ..].include?(part) }
+      return approved_agents_md(path) if valid && path == "AGENTS.md" && @approved_agents_md_sha256
       forbidden = parts.any? do |part|
         down = part.downcase
         %w[.git .vibe .agents .env .envrc agents.md credentials credentials.json credentials.yml credentials.yaml
@@ -1084,6 +1103,18 @@ module VibeLauncher
           down.start_with?(".env.") || %w[.pem .key .p12 .pfx].include?(File.extname(down))
       end
       raise Error, "unsafe repository path" unless valid && !forbidden
+      path
+    end
+
+    # Returns the root instruction path only when its current bytes match the approval.
+    def approved_agents_md(path)
+      absolute = File.join(@repository, path)
+      stat = File.lstat(absolute)
+      unless stat.file? && !stat.symlink?
+        raise Error, "approved AGENTS.md is not a regular nonsymlink file"
+      end
+      actual = Digest::SHA256.file(absolute).hexdigest
+      raise Error, "approved AGENTS.md SHA-256 mismatch" unless actual == @approved_agents_md_sha256
       path
     end
 

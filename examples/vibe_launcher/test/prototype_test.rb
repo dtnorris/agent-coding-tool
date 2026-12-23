@@ -416,6 +416,68 @@ class VibeLauncherPrototypeTest < Minitest::Test
     assert_empty run[:runner].headless_calls
   end
 
+  # Exact-byte approval copies and records the root project instruction file.
+  def test_approved_agents_file_is_copied_and_recorded
+    content = "operator approved project context\n"
+    File.write(File.join(@repository, "AGENTS.md"), content)
+    approval = { "path" => "AGENTS.md", "sha256" => Digest::SHA256.hexdigest(content) }
+    before = source_digest
+    run = run_launcher("success", execute: false) do |authorization, runner|
+      authorization["approved_agents_md"] = approval
+      runner.tracked << { "path" => "AGENTS.md", "mode" => "100644" }
+    end
+    assert_equal 0, run[:code], run[:err]
+    assert_equal "preflight_ok", run[:result]["status"]
+    assert_equal 0, run[:result]["inference_attempts"]
+    assert_empty run[:runner].headless_calls
+    assert_equal before, source_digest
+    workspace_file = File.join(run[:evidence], "workspace", "AGENTS.md")
+    assert_equal content, File.read(workspace_file)
+    assert_equal 0o600, File.stat(workspace_file).mode & 0o777
+    artifact = File.join(run[:evidence], "approved-agents-md.json")
+    assert_equal approval, JSON.parse(File.read(artifact))
+    verify_artifact_hashes(run[:result], run[:evidence])
+  end
+
+  # Changing approved instruction bytes refuses the run before Vibe startup.
+  def test_approved_agents_file_hash_mismatch_is_refused
+    File.write(File.join(@repository, "AGENTS.md"), "changed context\n")
+    run = run_launcher("success", execute: false) do |authorization, runner|
+      authorization["approved_agents_md"] = { "path" => "AGENTS.md", "sha256" => "0" * 64 }
+      runner.tracked << { "path" => "AGENTS.md", "mode" => "100644" }
+    end
+    assert_equal 2, run[:code]
+    assert_includes run[:result]["errors"].join("\n"), "approved AGENTS.md SHA-256 mismatch"
+    assert_empty run[:runner].calls.select { |call| File.basename(call[:argv].first) == "vibe" }
+    assert_empty run[:runner].headless_calls
+  end
+
+  # The instruction approval cannot be repurposed for credential files.
+  def test_agents_approval_cannot_allow_env
+    run = run_launcher("success", execute: false) do |authorization, _runner|
+      authorization["approved_agents_md"] = { "path" => ".env", "sha256" => "0" * 64 }
+    end
+    assert_equal 2, run[:code]
+    assert_nil run[:result]
+    assert_includes run[:err], "approved AGENTS.md path must be AGENTS.md"
+    assert_empty run[:runner].headless_calls
+  end
+
+  # Approval does not make an untracked instruction file part of the source.
+  def test_approved_agents_file_must_be_tracked
+    content = "operator approved project context\n"
+    File.write(File.join(@repository, "AGENTS.md"), content)
+    run = run_launcher("success", execute: false) do |authorization, _runner|
+      authorization["approved_agents_md"] = {
+        "path" => "AGENTS.md", "sha256" => Digest::SHA256.hexdigest(content)
+      }
+    end
+    assert_equal 2, run[:code]
+    assert_includes run[:result]["errors"].join("\n"), "approved AGENTS.md is not tracked"
+    assert_empty run[:runner].calls.select { |call| File.basename(call[:argv].first) == "vibe" }
+    assert_empty run[:runner].headless_calls
+  end
+
   # Unknown authorization fields fail before creating an evidence directory.
   def test_unknown_authorization_field_is_refused
     run = run_launcher("success", execute: true) { |authorization, _runner| authorization["unknown"] = true }

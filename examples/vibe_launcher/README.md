@@ -130,7 +130,7 @@ checks separately:
 
 ```sh
 /usr/bin/time -p ruby -Ilib:test -- examples/vibe_launcher/test/prototype_test.rb
-bundle exec rake test:all
+TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)" bundle exec rake test:all
 git diff --check
 git diff --cached --check
 ```

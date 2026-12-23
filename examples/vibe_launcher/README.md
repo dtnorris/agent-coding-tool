@@ -17,8 +17,9 @@ The launcher defaults to preflight only. Its execute path:
   physical no-shell probe evidence. Fake-test declarations are not real evidence.
 - Copies only stage-zero regular tracked files into a fresh disposable workspace.
   It refuses dirty or mismatched source state, symlinks, submodules, hidden index
-  flags, `.git`, `.vibe`, `.agents`, `AGENTS.md`, the `.env` family, and common
-  credential/secret filenames.
+  flags, `.git`, `.vibe`, `.agents`, unapproved `AGENTS.md`, the `.env` family,
+  and common credential/secret filenames. Root `AGENTS.md` requires an explicit
+  path and SHA-256 approval; credential families cannot be approved.
 - Uses an isolated `HOME`, `VIBE_HOME`, and `TMPDIR`; a minimal environment;
   direct argv without a launcher-built shell; one new process group; bounded
   capture; and one headless attempt. There is no fallback, retry, or resume.
@@ -40,7 +41,9 @@ This is a restricted workflow, **not a security sandbox**. In particular:
   request. Do not approve real execution until independent probes establish the
   required behavior.
 - `--system-prompt-file` does not remove all harness or project context. The
-  copy gate therefore refuses project instruction and configuration families.
+  copy gate therefore refuses unapproved project instruction files and all
+  configuration/credential families. Exact-byte `AGENTS.md` approval does not
+  prove prompt precedence or make the workflow a security sandbox.
 - Process-group cleanup and before/after checks are best-effort observations,
   not containment against a malicious executable or concurrent external writer.
 - Internal token/price budgets do not necessarily count every out-of-loop model
@@ -70,7 +73,8 @@ The tests cover preflight without inference, exact argv/environment, redaction,
 success, approval mismatch, missing credential, auth failure with exactly one
 attempt, timeout, interrupt, missing/malformed exports, config drift, warnings,
 subagents, bad final output, capture truncation, dirty source, index drift,
-symlinks, project context, and unknown authorization fields. Timeout and
+symlinks, approved and unapproved project context, and unknown authorization
+fields. Timeout and
 interrupt examples inject result flags; they do not exercise OS deadlines,
 signals, process groups, or cleanup. Real Git/Vibe startup and CommandRunner
 behavior are outside this suite's coverage.
@@ -89,9 +93,11 @@ The evidence directory must be absolute and must not already exist. Preflight
 runs Git inspection plus Vibe `--version` and `--help`; it does not start a
 headless prompt. It writes `result.json` conforming to
 `vibe-launcher-evidence/v1`, raw bounded captures, source/workspace snapshots,
-and artifact SHA-256 records.
+and artifact SHA-256 records. Exact-byte `AGENTS.md` approval also retains
+`approved-agents-md.json` as a hashed evidence artifact.
 
-The authorization object requires exactly these top-level fields:
+The authorization object requires these top-level fields and accepts one
+optional field:
 
 - `schema`: `vibe-launcher-authorization/v1`.
 - `repository`: absolute realpath `path`, 40-character `head`, and `remote_url`.
@@ -109,6 +115,13 @@ The authorization object requires exactly these top-level fields:
 - `approval`: `environment`, `approved_argv`, `evidence`,
   `independent_limits_verified`, `physical_no_shell_probes_passed`, and
   `real_execution_approved`.
+- `approved_agents_md` (optional): an object with exactly `path` and `sha256`.
+  `path` must be the literal root `AGENTS.md`; `sha256` must be its current
+  lowercase SHA-256. Without this field, `AGENTS.md` is refused. With it, only
+  those exact bytes are copied and the approval is retained as
+  `approved-agents-md.json`. Changes, symlinks, and untracked files fail closed.
+  This field cannot approve `.env` or other paths. Real execution still requires
+  the separate approval below and every physical qualification gate.
 
 For preflight, use empty approval evidence/environment/argv and false approval
 booleans. For execution, all three booleans must be true, environment and

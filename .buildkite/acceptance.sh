@@ -29,6 +29,33 @@ cp split-composition.json "$artifacts/split-composition.json"
 ruby --version
 bundle --version
 bundle install
+
+# H07A examples are outside TestSuiteRunner and the feedback source census.
+# Run their non-physical tests explicitly and retain exact byte identities.
+h07a_files=(
+  AGENTS.md
+  examples/vibe_launcher/README.md
+  examples/vibe_launcher/h07a_probe.rb
+  examples/vibe_launcher/h07a_verify.rb
+  examples/vibe_launcher/prototype.rb
+  examples/vibe_launcher/test/h07a_probe_test.rb
+  examples/vibe_launcher/test/prototype_test.rb
+)
+for file in "${h07a_files[@]}"; do
+  test -f "$file"
+  test ! -L "$file"
+  case "$file" in
+    *.rb) ruby -c "$file" ;;
+  esac
+done
+ruby -rdigest -e 'ARGV.each { |path| puts "#{Digest::SHA256.file(path).hexdigest}  #{path}" }' \
+  "${h07a_files[@]}" | tee "$artifacts/h07a-focused-sha256.txt"
+bundle exec ruby -Ilib:test examples/vibe_launcher/test/prototype_test.rb \
+  2>&1 | tee "$artifacts/h07a-prototype-test.log"
+bundle exec ruby -Ilib:test examples/vibe_launcher/test/h07a_probe_test.rb \
+  2>&1 | tee "$artifacts/h07a-focused-test.log"
+echo "ACT CI H07A focused non-physical tests: PASS"
+
 if test "$mode" = split; then
   export ACT_COMPONENT_ROOT="$root/$evidence/components"
   ruby .buildkite/prepare_components.rb "$ACT_COMPONENT_ROOT" 2>&1 | tee "$artifacts/provision.log"

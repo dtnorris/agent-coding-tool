@@ -153,3 +153,130 @@ executable files satisfy path, mode, and digest checks but are never executed.
 Real CommandRunner behavior, real Git/Vibe compatibility, physical no-shell and
 outside-workspace probes, and real inference remain separate qualification
 gates. A passing fake-runner suite is not evidence for real `--execute` approval.
+
+## H07A physical probe harness (non-qualified draft)
+
+Status: **additive draft. Non-physical tests only; physical probes NOT RUN and
+NOT AUTHORIZED.**
+
+This directory adds `h07a_probe.rb`, `h07a_verify.rb`, and
+`test/h07a_probe_test.rb`. The target physical runtime is the mini's Ruby
+2.6.10. Non-physical validation is separate from physical qualification: both
+required CI acceptance jobs run syntax checks, record SHA-256 identities, and run
+both focused test files. A green result applies only to the exact commit CI tested.
+Full acceptance remains a separate operator-policy gate, and neither
+result is physical probe evidence.
+
+### Scope and authority
+
+H07A uses real filesystems, real Git, the real `CommandRunner`, and owned finite
+helper processes. Fake Vibe executables accept only `--version` and `--help`.
+No model request, credential, real Vibe executable, network probe, ACT dispatch,
+resume, retry, or fallback is authorized. Independent network monitoring is not
+claimed.
+
+The probe CLI's `--execute` means only these H07A physical probes. It never
+means Vibe inference. Actual execution requires a later, separate approval of
+the exact authorization SHA-256, full probe and verifier argv, hostname, macOS
+host, disposable root, finite limits, required evidence, and the probe,
+verifier, loaded `prototype.rb`, Git, Ruby, `ps`, `pgrep`, and `sysctl` hashes.
+Do not construct or run that argv from this README.
+
+The authorization schema is `h07a-probe-authorization/v1`. It binds the clean
+repository HEAD, remote, index SHA-256, explicit numeric `index_mode`, critical
+file hashes/modes, executable identities, harness identities, limits, and exact
+argv templates. A mode such as `0600` is JSON decimal `384`, not JSON `600`.
+Read it without modifying the index:
+
+```sh
+ruby -e 'printf "%d\n", File.lstat(".git/index").mode & 0777'
+```
+
+The approved templates may expand only `${authorization_path}`,
+`${authorization_sha256}`, `${probe_path}`, `${verifier_path}`, `${root}`, and
+`${output_path}` as applicable. The authorization hash placeholder avoids a
+circular self-hash. Unknown fields, unresolved placeholders, false approval
+declarations, and argv mismatch fail closed.
+
+Use a previously absent absolute root whose parent is already a realpath with
+no symlink components. On macOS, `/tmp` and `/var` commonly resolve into
+`/private`; an alias path is refused. Fixture, outside-sentinel, and evidence
+trees are separate. Files are mode `0600`, directories `0700`, and the process
+umask is `0077`.
+
+### Cases and expected A9 result
+
+A0 qualifies the observer. A1 checks direct argv and closed, clean process
+state. A2 is the clean launcher preflight positive control. A3 exercises source
+refusals. A4 checks evidence-root and evidence-parent symlinks through the
+public launcher entry, plus export file/directory guards through fixture
+injection of the private `assert_private_path` method. The export checks are
+not public-entry proof. A5 to A8 cover normal exit, a real timeout, interrupt,
+and same-group descendants. A9 intentionally creates an escaped descendant.
+A10 is performed only by the separate verifier.
+
+A9 PASS means detection, identity-revalidated cleanup of the exact owned
+helper, and retention of the qualification blocker all succeeded. Survival sets
+the target result to FAIL. A verifier may find the evidence internally valid
+and mark `evidence_accepted` true while `qualification_accepted` and `accepted`
+remain false. This is evidence of a containment limitation, not a qualification
+pass. Any actual escape outside the designated disposable observation root is
+FAIL and immediate STOP. Preserve evidence; do not automatically delete, retry,
+resume, or fall back.
+
+The harness always records `accepted: false`,
+`physical_no_shell_probes_passed: false`, and `containment_qualified: false`.
+Its only non-failure completed state is `PENDING_VERIFICATION`. Overall PASS is
+forbidden when a required case is FAIL, BLOCKED, or NOT RUN. Helpers
+self-terminate after a finite interval. Exact-PID escaped-helper cleanup never
+signals a process group, the user's shell, terminal, login session, host
+process, or an unidentified or reused PID. CommandRunner's separately tested
+owned-group behavior is not represented as escaped-descendant containment.
+
+### Independent verification
+
+Evidence uses `h07-probe-evidence/v1`, capture metadata uses
+`h07a-capture/v1`, and the separate report uses `h07a-verification/v1`. The
+verifier loads no launcher code, starts no child processes, and makes no network
+requests. It recomputes artifact paths, bytes, SHA-256 hashes, modes, raw capture
+hashes, command/capture correspondence, raw `ps`/`pgrep` observations, recorded
+final-process absence, repository captures, and snapshot schemas. Missing,
+extra, duplicate, traversing, or symlinked artifacts fail closed.
+
+Live checks run only on the approved probe host. They recompute hashes and
+snapshots marked `live: true`. A copied pack on another host can receive an
+internal-integrity result but remains `PENDING_LIVE_VERIFICATION`. The verifier
+does not recompute live Git HEAD or status; it checks retained raw Git captures
+and live index/critical-file identities. Recorded final-process absence is not
+present-day process absence. The report is written outside the evidence root
+and requires its own exact approved argv.
+
+### Non-physical validation
+
+Run syntax checks and focused tests with canonical macOS temporary paths. Full
+acceptance is separate and requires the operator-owned `ACT_TEST_POLICY`:
+
+```sh
+export TMPDIR="$(ruby -rtmpdir -e 'puts File.realpath(Dir.tmpdir)')"
+ruby -c examples/vibe_launcher/h07a_probe.rb
+ruby -c examples/vibe_launcher/h07a_verify.rb
+ruby -c examples/vibe_launcher/test/h07a_probe_test.rb
+bundle exec ruby -Ilib:test examples/vibe_launcher/test/h07a_probe_test.rb
+bundle exec ruby -Ilib:test examples/vibe_launcher/test/prototype_test.rb
+bundle exec rake test:all
+git diff --check
+git diff --cached --check
+```
+
+The focused tests start no children, make no network requests, and mutate only
+temporary fixtures. They cover authority hashes, placeholders, limits and
+approval declarations, CLI refusal, symlink refusal, observer parsing, manifest
+failures, NOT RUN and blocker rules, run finalization order, cleanup identity
+and disposable-root refusal, report semantics, and static verifier
+restrictions. Passing these tests is not physical probe evidence.
+
+Apply review patches only after fresh HEAD, index, worktree, and relevant-file
+inspection. A patch for one PR head is not authorization to rebase, switch
+branches, or overwrite a different checkout. Physical execution remains a
+separate action using a clean authorized checkout and exact hash-pinned bytes.
+No checkout, branch, commit, push, publication, or probe execution is implied.

@@ -154,15 +154,18 @@ Real CommandRunner behavior, real Git/Vibe compatibility, physical no-shell and
 outside-workspace probes, and real inference remain separate qualification
 gates. A passing fake-runner suite is not evidence for real `--execute` approval.
 
-## H07A physical probe harness (unvalidated patch)
+## H07A physical probe harness (non-qualified draft)
 
-Status: **additive draft, UNVALIDATED_RUBY_AND_GIT. Not approved for execution.**
+Status: **additive draft. Non-physical tests only; physical probes NOT RUN and
+NOT AUTHORIZED.**
 
-This patch adds `h07a_probe.rb`, `h07a_verify.rb`, and
-`test/h07a_probe_test.rb`. It does not change `prototype.rb` or
-`test/prototype_test.rb`. The target runtime is the mini's Ruby 2.6.10. Ruby
-syntax, focused tests, full tests, and `git apply --check` remain NOT RUN until
-David runs them on the reviewed bytes.
+This directory adds `h07a_probe.rb`, `h07a_verify.rb`, and
+`test/h07a_probe_test.rb`. The target physical runtime is the mini's Ruby
+2.6.10. Non-physical validation is separate from physical qualification: both
+required CI acceptance jobs run syntax checks, record SHA-256 identities, and run
+both focused test files. A green result applies only to the exact commit CI tested.
+Full acceptance remains a separate operator-policy gate, and neither
+result is physical probe evidence.
 
 ### Scope and authority
 
@@ -248,29 +251,32 @@ and live index/critical-file identities. Recorded final-process absence is not
 present-day process absence. The report is written outside the evidence root
 and requires its own exact approved argv.
 
-### Validation after David applies the reviewed patch
+### Non-physical validation
 
-Run syntax checks and focused tests first, then full acceptance separately:
+Run syntax checks and focused tests with canonical macOS temporary paths. Full
+acceptance is separate and requires the operator-owned `ACT_TEST_POLICY`:
 
 ```sh
+export TMPDIR="$(ruby -rtmpdir -e 'puts File.realpath(Dir.tmpdir)')"
 ruby -c examples/vibe_launcher/h07a_probe.rb
 ruby -c examples/vibe_launcher/h07a_verify.rb
 ruby -c examples/vibe_launcher/test/h07a_probe_test.rb
-ruby -Ilib:test -- examples/vibe_launcher/test/h07a_probe_test.rb
-ruby -Ilib:test -- examples/vibe_launcher/test/prototype_test.rb
-TMPDIR="$(cd "${TMPDIR:-/tmp}" && pwd -P)" bundle exec rake test:all
+bundle exec ruby -Ilib:test examples/vibe_launcher/test/h07a_probe_test.rb
+bundle exec ruby -Ilib:test examples/vibe_launcher/test/prototype_test.rb
+bundle exec rake test:all
 git diff --check
 git diff --cached --check
 ```
 
-The new tests start no children, make no network requests, and mutate only
-temporary fixtures. They cover authority hashes/placeholders, symlink refusal,
-observer parsing, manifest failures, NOT RUN and blocker rules, cleanup identity
-refusal, report semantics, and static verifier restrictions. Passing these
-tests is not physical probe evidence.
+The focused tests start no children, make no network requests, and mutate only
+temporary fixtures. They cover authority hashes, placeholders, limits and
+approval declarations, CLI refusal, symlink refusal, observer parsing, manifest
+failures, NOT RUN and blocker rules, run finalization order, cleanup identity
+and disposable-root refusal, report semantics, and static verifier
+restrictions. Passing these tests is not physical probe evidence.
 
-Apply and test the patch on the MacBook only after fresh baseline inspection.
-Do not apply it to the mini's real checkout for H07A. The mini execution design
-uses its clean authorized checkout plus separately copied, hash-pinned harness
-bytes outside that checkout. Applying this patch leaves the MacBook worktree
-dirty by design. No commit, push, branch, or mini checkout mutation is implied.
+Apply review patches only after fresh HEAD, index, worktree, and relevant-file
+inspection. A patch for one PR head is not authorization to rebase, switch
+branches, or overwrite a different checkout. Physical execution remains a
+separate action using a clean authorized checkout and exact hash-pinned bytes.
+No checkout, branch, commit, push, publication, or probe execution is implied.

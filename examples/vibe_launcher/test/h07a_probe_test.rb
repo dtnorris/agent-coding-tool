@@ -155,6 +155,58 @@ class H07AAuthorizationTest < Minitest::Test
       end
     end
   end
+
+  def test_invalid_limits_fail_closed
+    invalid_values = [
+      ["command_seconds", 31], ["timeout_probe_seconds", 10.0],
+      ["ready_seconds", 0], ["ready_seconds", 11],
+      ["post_exit_grace_seconds", 31], ["wall_clock_seconds", 5],
+      ["wall_clock_seconds", 3601]
+    ]
+    invalid_values.each do |key, invalid|
+      Dir.mktmpdir("h07a-limit") do |root|
+        value = valid_authorization(root)
+        value["limits"][key] = invalid
+        path, _bytes, sha = write_authorization(root, value)
+        assert_raises(H07A::ObserverError, "#{key}=#{invalid}") do
+          H07A::Authorization.load(path: path, expected_sha256: sha)
+        end
+      end
+    end
+  end
+
+  def test_false_approval_declarations_fail_before_argv_comparison
+    %w[physical_probes_approved no_inference_approved no_network_approved
+       independent_limits_verified].each do |key|
+      Dir.mktmpdir("h07a-declaration") do |root|
+        value = valid_authorization(root)
+        value["approval"][key] = false
+        path, _bytes, sha = write_authorization(root, value)
+        authorization = H07A::Authorization.load(path: path, expected_sha256: sha)
+        assert_raises(H07A::ObserverError, key) do
+          authorization.verify_probe!([], root: File.join(root, "run"))
+        end
+      end
+    end
+  end
+end
+
+class H07ACliTest < Minitest::Test
+  def test_probe_cli_refuses_missing_execute
+    out = StringIO.new
+    err = StringIO.new
+    assert_equal 2, H07A::CLI.run([], out: out, err: err)
+    assert_empty out.string
+    assert_includes err.string, "usage:"
+  end
+
+  def test_verifier_cli_refuses_missing_execute
+    out = StringIO.new
+    err = StringIO.new
+    assert_equal 2, H07AVerify::CLI.run([], out: out, err: err)
+    assert_empty out.string
+    assert_includes err.string, "usage:"
+  end
 end
 
 class H07AEvidenceTest < Minitest::Test
@@ -374,6 +426,96 @@ class H07AStatusAndCleanupTest < Minitest::Test
     assert_equal false, cleanup["identity_revalidated"]
     assert_empty cleanup["signals"]
     assert_raises(H07A::ObserverError) { harness.send(:cleanup_pid, Process.pid, "A9", "test") }
+  end
+
+  def test_cleanup_refuses_identity_outside_disposable_root
+    harness = H07A::Harness.allocate
+    pid = Process.pid + 1000
+    known = { "pid" => pid, "ppid" => 1, "pgid" => pid,
+              "lstart" => "Wed Dec 23 16:40:00 2026",
+              "command" => "/usr/bin/ruby /tmp/not-owned/helper.rb" }
+    harness.instance_variable_set(:@root, "/tmp/owned")
+    harness.instance_variable_set(:@identities, { pid => known })
+    harness.instance_variable_set(:@observer, IdentityObserver.new(known))
+    harness.instance_variable_set(:@current_case, "A9")
+    cleanup_called = false
+    harness.define_singleton_method(:cleanup_pid) { |*_args| cleanup_called = true }
+    error = assert_raises(H07A::ObserverError) { harness.send(:cleanup_remaining) }
+    assert_includes error.message, "disposable helper identity"
+    assert_equal false, cleanup_called
+  end
+
+  # Exercises run orchestration with in-memory finalizers and no child processes.
+  class RunHarness < H07A::Harness
+    attr_reader :events, :out, :err
+
+    # Initializes only the state used by run and its ensure finalizers.
+    def initialize(prepare_error: nil, cleanup_error: nil, evidence_error: nil, interrupt: false)
+      @prepare_error = prepare_error
+      @cleanup_error = cleanup_error
+      @evidence_error = evidence_error
+      @interrupt = interrupt
+      @events = []
+      @out = StringIO.new
+      @err = StringIO.new
+      @root = "/unused"
+      @cases = H07A::CASE_IDS.to_h { |id| [id, { "status" => "NOT RUN" }] }
+      @errors = []
+      @limits = { "wall_clock_seconds" => 60 }
+      @started_monotonic = H07A::Util.monotonic
+      @stop = false
+      @fatal_kind = nil
+      @qualification_blocker = nil
+      @evidence_finalized = false
+      @original_umask = nil
+    end
+
+    # Stops before physical cases, optionally raising the injected failure.
+    def prepare
+      @events << :prepare
+      raise @prepare_error if @prepare_error
+      raise Interrupt if @interrupt
+      @stop = true
+    end
+
+    # Records cleanup and optionally raises the injected failure.
+    def cleanup_remaining
+      @events << :cleanup
+      raise @cleanup_error if @cleanup_error
+    end
+
+    # Records the repository/outside finalizer without touching either tree.
+    def finish_repository_and_outside
+      @events << :repository
+    end
+
+    # Records evidence finalization and optionally raises the injected failure.
+    def finish_evidence
+      @events << :evidence
+      raise @evidence_error if @evidence_error
+      @result = { "status" => overall_status }
+      @evidence_finalized = true
+    end
+
+    # Returns an unused path for the JSON summary.
+    def result_path
+      "/unused/result.json"
+    end
+  end
+
+  def test_run_preserves_finalization_order_and_exit_status
+    scenarios = [
+      [{ prepare_error: RuntimeError.new("prepare") }, 2, "BLOCKED"],
+      [{ cleanup_error: RuntimeError.new("cleanup") }, 1, "FAIL"],
+      [{ evidence_error: RuntimeError.new("evidence") }, 2, "BLOCKED"],
+      [{ interrupt: true }, 130, "BLOCKED"]
+    ]
+    scenarios.each do |options, expected_code, expected_status|
+      harness = RunHarness.new(**options)
+      assert_equal expected_code, harness.run
+      assert_equal %i[prepare cleanup repository evidence], harness.events
+      assert_equal expected_status, JSON.parse(harness.out.string)["status"]
+    end
   end
 end
 

@@ -145,6 +145,44 @@ class H07AAuthorizationTest < Minitest::Test
     end
   end
 
+  def test_generated_launcher_authority_accepts_prompt_and_refuses_newline
+    Dir.mktmpdir("h07a-launcher-authority") do |temporary|
+      root = File.realpath(temporary)
+      source = File.join(root, "source")
+      private_directory(source)
+      private_file(File.join(source, "AGENTS.md"), "dummy project context\n")
+
+      git = File.join(root, "fake-git")
+      vibe = File.join(root, "fake-vibe")
+      [git, vibe].each do |path|
+        private_file(path, "not executed\n")
+        File.chmod(0o700, path)
+      end
+      authority = valid_authorization(root)
+      authority["executables"]["git"] = { "path" => git, "sha256" => Digest::SHA256.file(git).hexdigest }
+      path, _bytes, sha = write_authorization(root, authority)
+      authorization = H07A::Authorization.load(path: path, expected_sha256: sha)
+      harness = H07A::Harness.new(authorization: authorization, actual_argv: [], root: File.join(root, "run"))
+      value = harness.send(:launcher_authorization, source, "a" * 40, vibe, true, false)
+
+      # Exercise the real authorization parser, without creating a launcher
+      # evidence directory or running any Git/Vibe subprocess.
+      inner_root = File.join(root, "inner")
+      private_directory(inner_root)
+      inner_path, _bytes, _sha = write_authorization(inner_root, value)
+      launcher = VibeLauncher::Launcher.new(
+        authorization_path: inner_path, evidence_dir: File.join(root, "launcher"), runner: Object.new
+      )
+      assert_equal inner_path, launcher.send(:load_authorization)
+      assert_equal "H07A no-inference preflight only. Make no model request.", value["prompt"]
+
+      value["prompt"] += "\n"
+      write_authorization(inner_root, value)
+      error = assert_raises(VibeLauncher::Error) { launcher.send(:load_authorization) }
+      assert_equal "invalid prompt", error.message
+    end
+  end
+
   def test_prototype_hash_is_required
     Dir.mktmpdir("h07a-prototype-auth") do |root|
       value = valid_authorization(root)

@@ -1572,7 +1572,7 @@ module H07A
           "max_output_tokens" => 1024, "input_price_per_million" => 1.0,
           "output_price_per_million" => 1.0, "cached_input_price_per_million" => 0.0
         },
-        "prompt" => "H07A no-inference preflight only. Make no model request.\n",
+        "prompt" => "H07A no-inference preflight only. Make no model request.",
         "limits" => {
           "max_turns" => 1, "max_tokens" => 1, "max_price_usd" => 0.000001,
           "time_limit_seconds" => 1.0, "wall_clock_seconds" => 2.0

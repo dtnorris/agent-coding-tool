@@ -559,6 +559,66 @@ class H07AVerifierReportTest < Minitest::Test
   end
 end
 
+# Exercises the A1 environment contract on the probe and independent verifier
+# without launching processes or writing physical probe evidence.
+class H07AA1EnvironmentTest < Minitest::Test
+  EXPECTED = %w[H07A_RECORD HOME LANG LC_ALL PATH TMPDIR].freeze
+  CF_KEY = "__CF_USER_TEXT_ENCODING"
+
+  def test_probe_and_verifier_accept_only_observed_darwin_startup_key
+    cases = [
+      [EXPECTED, "darwin", true],
+      [(EXPECTED + [CF_KEY]).sort, "darwin", true],
+      [EXPECTED, "linux", true],
+      [(EXPECTED + [CF_KEY]).sort, "linux", false],
+      [(EXPECTED + ["H07A_AMBIENT_SENTINEL"]).sort, "darwin", false],
+      [(EXPECTED + [CF_KEY, "API_KEY"]).sort, "darwin", false],
+      [(EXPECTED - ["HOME"] + [CF_KEY]).sort, "darwin", false],
+      [(EXPECTED + [CF_KEY, CF_KEY]).sort, "darwin", false],
+      [nil, "darwin", false]
+    ]
+    cases.each do |observed, host, accepted|
+      assert_equal accepted, H07A::Util.a1_environment_matches?(observed, EXPECTED, host_os: host)
+      verifier = a1_verifier(observed, host)
+      if accepted
+        verifier.send(:verify_a1, { "checks" => { "environment" => true } })
+      else
+        assert_raises(H07AVerify::Error) do
+          verifier.send(:verify_a1, { "checks" => { "environment" => true } })
+        end
+      end
+    end
+  end
+
+  def test_verifier_rejects_extra_supplied_key_and_missing_environment_check
+    verifier = a1_verifier(EXPECTED, "darwin", supplied: (EXPECTED + [CF_KEY]).sort)
+    assert_raises(H07AVerify::Error) do
+      verifier.send(:verify_a1, { "checks" => { "environment" => true } })
+    end
+    verifier = a1_verifier(EXPECTED, "darwin")
+    assert_raises(H07AVerify::Error) do
+      verifier.send(:verify_a1, { "checks" => {} })
+    end
+  end
+
+  private
+
+  # Builds the verifier's in-memory A1 evidence inputs for a single scenario.
+  def a1_verifier(observed, host, supplied: EXPECTED)
+    verifier = H07AVerify::Verification.allocate
+    verifier.instance_variable_set(:@result, {
+      "commands" => [{ "case_id" => "A1", "environment_keys" => supplied }]
+    })
+    records = {
+      "cases/A1/argv-record.json" => { "environment_keys" => observed },
+      "host.json" => { "host_os" => host }
+    }
+    verifier.instance_variable_set(:@manifest_paths, records.keys)
+    verifier.define_singleton_method(:read_json_artifact) { |relative| records.fetch(relative) }
+    verifier
+  end
+end
+
 class H07AStaticRestrictionTest < Minitest::Test
   def test_verifier_has_no_process_or_network_execution_primitives
     source = File.binread(File.expand_path("../h07a_verify.rb", __dir__))

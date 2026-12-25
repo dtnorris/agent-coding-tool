@@ -207,7 +207,12 @@ umask is `0077`.
 ### Cases and expected A9 result
 
 A0 qualifies the observer. A1 checks direct argv and closed, clean process
-state. A2 is the clean launcher preflight positive control. A3 exercises source
+state. On Darwin, the observed child environment may additionally contain
+`__CF_USER_TEXT_ENCODING`, which was reproduced with an empty supplied
+environment on the mini. A1 still requires all six supplied keys and rejects
+every other addition; A10 independently checks the retained raw key list and
+the recorded spawn environment. A2 is the clean launcher preflight positive
+control. A3 exercises source
 refusals. A4 checks evidence-root and evidence-parent symlinks through the
 public launcher entry, plus export file/directory guards through fixture
 injection of the private `assert_private_path` method. The export checks are

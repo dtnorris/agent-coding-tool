@@ -548,7 +548,27 @@ module H07AVerify
         }.each do |key, expected|
           raise Error, "case #{key} mismatch: #{id}" unless document[key] == expected
         end
+        verify_a1(document) if id == "A1" && cases[id]["status"] == "PASS"
         verify_a9(document) if id == "A9" && cases[id]["status"] == "PASS"
+      end
+    end
+
+    # Independently checks A1's retained environment record against its sole
+    # recorded spawn and the fixed allowlist. Raises Error on missing or
+    # unexpected keys (except the observed Darwin CoreFoundation startup key).
+    def verify_a1(document)
+      expected = %w[H07A_RECORD HOME LANG LC_ALL PATH TMPDIR]
+      commands = @result["commands"].select { |command| command["case_id"] == "A1" }
+      unless commands.length == 1 && commands.first["environment_keys"] == expected &&
+             document["checks"]["environment"] == true
+        raise Error, "A1 supplied environment mismatch"
+      end
+      record = read_json_artifact(require_artifact("cases/A1/argv-record.json"))
+      host = read_json_artifact(require_artifact("host.json"))
+      observed = record["environment_keys"]
+      darwin = host["host_os"].is_a?(String) && host["host_os"].match?(/darwin/i)
+      unless observed == expected || (darwin && observed == (expected + ["__CF_USER_TEXT_ENCODING"]).sort)
+        raise Error, "A1 observed environment mismatch"
       end
     end
 

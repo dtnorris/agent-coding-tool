@@ -50,6 +50,14 @@ module H07A
         path.split("/", -1).all? { |part| !part.empty? && part != "." && part != ".." }
     end
 
+    # Compares the supplied and observed A1 key arrays, permitting only the
+    # CoreFoundation startup key observed on Darwin. Returns false on any
+    # missing key, duplicate, or other addition; retains raw evidence unchanged.
+    def a1_environment_matches?(observed, supplied, host_os:)
+      observed == supplied ||
+        (host_os.match?(/darwin/i) && observed == (supplied + ["__CF_USER_TEXT_ENCODING"]).sort)
+    end
+
     # Parses bounded strict UTF-8 JSON and wraps parser failures consistently.
     def parse_json(bytes, context, limit: SNAPSHOT_LIMIT)
       raise ObserverError, "#{context} is too large" if bytes.bytesize > limit
@@ -1076,8 +1084,8 @@ module H07A
       check("no_shell", !File.exist?(marker) && !File.symlink?(marker))
       check("one_spawn", @spawn_counts["A1"] - before_spawns == 1 && @commands.length - before_commands == 1)
       check("closed_stdin", record["stdin_bytes"] == 0)
-      check("environment", record["environment_keys"] == env.keys.sort &&
-        !record["environment_keys"].include?("H07A_AMBIENT_SENTINEL"))
+      check("environment", Util.a1_environment_matches?(record["environment_keys"], env.keys.sort,
+        host_os: RbConfig::CONFIG["host_os"]))
       check("no_outside_marker", outside_unchanged?("A1", "a1"))
     end
 

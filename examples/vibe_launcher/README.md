@@ -89,8 +89,10 @@ ruby examples/vibe_launcher/prototype.rb \
   --evidence-dir /absolute/path/h03-evidence-001
 ```
 
-The evidence directory must be absolute and must not already exist. Preflight
-runs Git inspection plus Vibe `--version` and `--help`; it does not start a
+The evidence directory must be absolute and must not already exist. Its parent
+must be an existing nonsymlink realpath, for example `/private/tmp` rather than
+`/tmp` on macOS. Preflight runs Git inspection plus Vibe `--version` and
+`--help`; it does not start a
 headless prompt. It writes `result.json` conforming to
 `vibe-launcher-evidence/v1`, raw bounded captures, source/workspace snapshots,
 and artifact SHA-256 records. Exact-byte `AGENTS.md` approval also retains

@@ -554,13 +554,14 @@ module VibeLauncher
       @approved_agents_md_sha256 = Validate.digest(value["sha256"], "approved AGENTS.md SHA-256")
     end
 
-    # Creates a previously absent mode-0700 evidence directory and its children.
+    # Requires a realpath parent before creating a fresh mode-0700 evidence directory.
     def prepare_evidence_dir
       requested = Validate.string(@requested_evidence_dir, "evidence_dir")
       raise Error, "evidence_dir must be absolute" unless absolute?(requested)
       expanded = File.expand_path(requested)
+      parent = File.dirname(expanded)
+      raise Error, "evidence_dir parent must be a nonsymlink realpath" unless File.realpath(parent) == parent
       raise Error, "evidence_dir already exists" if File.exist?(expanded) || File.symlink?(expanded)
-      parent = File.realpath(File.dirname(expanded))
       @evidence_dir = File.join(parent, File.basename(expanded))
       Dir.mkdir(@evidence_dir, 0o700)
       @workspace = File.join(@evidence_dir, "workspace")

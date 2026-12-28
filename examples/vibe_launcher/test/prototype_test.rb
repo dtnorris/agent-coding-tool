@@ -275,6 +275,31 @@ class VibeLauncherPrototypeTest < Minitest::Test
     assert_empty run[:result]["argv"] & VibeLauncher::FORBIDDEN_ARGV
   end
 
+  # Refuses direct and ancestor evidence-parent symlinks before creating files or invoking commands.
+  def test_symlinked_evidence_parent_and_ancestor_are_refused
+    outside = File.join(@root, "outside")
+    nested = File.join(outside, "nested")
+    FileUtils.mkdir_p(nested)
+    sentinel = File.join(nested, "sentinel.txt")
+    File.write(sentinel, "protected\n")
+    link = File.join(@root, "evidence-parent-link")
+    File.symlink(outside, link)
+    before = source_digest
+
+    [File.join(link, "evidence"), File.join(link, "nested", "evidence")].each do |evidence|
+      run = run_launcher("success", execute: false, evidence: evidence)
+      assert_equal 2, run[:code], run[:err]
+      assert_includes run[:err], "evidence_dir parent must be a nonsymlink realpath"
+      assert_nil run[:result]
+      assert_empty run[:runner].calls
+      refute File.exist?(evidence)
+      assert_equal ["nested"], Dir.children(outside)
+      assert_equal ["sentinel.txt"], Dir.children(nested)
+      assert_equal "protected\n", File.read(sentinel)
+      assert_equal before, source_digest
+    end
+  end
+
   # Exact approved argv, isolated environment, one successful attempt and redaction.
   def test_execute_success_has_exact_argv_environment_and_redaction
     before = source_digest
@@ -497,10 +522,10 @@ class VibeLauncherPrototypeTest < Minitest::Test
     path
   end
 
-  # Runs one launcher with strict authority and an injected fake runner.
-  def run_launcher(mode, execute:, limits: {}, credential: @credential)
+  # Runs one launcher with strict authority, a fake runner, and an optional evidence path.
+  def run_launcher(mode, execute:, limits: {}, credential: @credential, evidence: nil)
     @sequence += 1
-    evidence = File.join(@root, "evidence-#{@sequence}-#{mode}")
+    evidence ||= File.join(@root, "evidence-#{@sequence}-#{mode}")
     authorization = authorization(evidence, mode, execute, limits)
     authorization["approval"]["approved_argv"] = expected_argv(evidence, authorization).map do |argument|
       argument.gsub(evidence, "${evidence_dir}")

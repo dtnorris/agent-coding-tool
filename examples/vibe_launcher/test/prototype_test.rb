@@ -129,7 +129,11 @@ class VibeLauncherPrototypeTest < Minitest::Test
       return result(call, stdout: "[]\n", stderr: stderr) if @mode == "bad_final"
       return result(call, stdout: "\xFF".b, stderr: stderr) if @mode == "final_utf8"
 
-      result(call, stdout: final_history("done"), stderr: stderr)
+      text = "done\nverified"
+      text = "done\e[31m" if @mode == "control_text"
+      text = "done\tverified" if @mode == "tab_text"
+      text = "\n\n" if @mode == "blank_text"
+      result(call, stdout: final_history(text), stderr: stderr)
     end
 
     # Writes one strict export and its minimal session journal.
@@ -176,6 +180,12 @@ class VibeLauncherPrototypeTest < Minitest::Test
       value["unexpected"] = true if @mode == "unknown_field"
       value["config"]["enable_mcp"] = true if @mode == "drift"
       value["config"]["providers"] = "bad" if @mode == "bad_types"
+      value["config"]["experimental_enable_sandbox"] = true if @mode == "sandbox_flag"
+      value["config"]["sandbox"] = {} if @mode == "sandbox_visible"
+      value["config"]["headless_keep_processes"] = true if @mode == "retains_processes"
+      value["config"].delete("headless_keep_processes") if @mode == "retention_missing"
+      value["config"]["models"] = value["config"]["models"].values if @mode == "models_array"
+      value["config"]["models"]["h03-pinned"]["alias"] = "other" if @mode == "model_alias_drift"
       value["warnings"] = [{ "message" => "fake warning", "source" => nil }] if @mode == "warning"
       value["subagents"] = [{ "id" => "forbidden" }] if @mode == "subagent"
       value
@@ -199,12 +209,12 @@ class VibeLauncherPrototypeTest < Minitest::Test
           "api_key_env_var" => "H03_TEST_API_KEY", "backend" => "generic",
           "credential_command" => [], "extra_headers" => {}, "env_http_headers" => {}
         }],
-        "models" => [{
+        "models" => { "h03-pinned" => {
           "alias" => "h03-pinned", "name" => "mistral-large-4-0", "provider" => "mistral",
           "max_context_length" => 8192, "max_output_tokens" => 1024,
           "input_price" => 2.0, "output_price" => 6.0, "cached_input_price" => 0.5,
           "supports_images" => false, "thinking" => "off"
-        }],
+        } },
         "tools" => {}
       }
       VibeLauncher::FALSE_CONFIG_KEYS.each { |key| value[key] = false }
@@ -220,8 +230,14 @@ class VibeLauncherPrototypeTest < Minitest::Test
     # Builds one minimal valid completed assistant history array.
     def final_history(text)
       now = Time.now.utc.iso8601
+      effect_names = %w[file_system.read_file file_system.write_file file_system.edit]
+      effect_names << "other.read_file" if @mode == "unapproved_tool"
+      effect_names << "read_file" if @mode == "bare_tool"
+      effects = effect_names.map { |name| { "type" => "effect", "toolName" => name } }
+      effects << { "type" => "process" } if @mode == "forbidden_effect"
       JSON.generate([
         { "type" => "message", "role" => "user", "content" => [] },
+        *effects,
         {
           "id" => "assistant-1", "sessionId" => "fake-session", "turnId" => "turn-1",
           "createdAt" => now, "updatedAt" => now, "generationStatus" => "completed",
@@ -273,6 +289,11 @@ class VibeLauncherPrototypeTest < Minitest::Test
     assert_equal 0o600, File.stat(File.join(run[:evidence], "workspace", "README.md")).mode & 0o777
     refute_empty run[:result]["argv"]
     assert_empty run[:result]["argv"] & VibeLauncher::FORBIDDEN_ARGV
+    refute_includes run[:result]["argv"], "task"
+    config = File.read(File.join(run[:evidence], "home", ".vibe", "config.toml"))
+    assert_includes config, "experimental_enable_sandbox = false"
+    assert_includes config, "headless_keep_processes = false"
+    refute_includes config, "auto_compact_threshold"
   end
 
   # Refuses direct and ancestor evidence-parent symlinks before creating files or invoking commands.
@@ -315,7 +336,7 @@ class VibeLauncherPrototypeTest < Minitest::Test
     assert_equal @credential, call[:env]["H03_TEST_API_KEY"]
     refute_includes call[:env].keys, "UNRELATED_SECRET"
     assert_equal before, source_digest
-    assert_equal "done", File.read(File.join(run[:evidence], "final-response.txt")).strip
+    assert_equal "done\nverified", File.read(File.join(run[:evidence], "final-response.txt"))
     assert_file_tree_excludes_credential(run[:evidence])
     assert_includes File.read(File.join(run[:evidence], "run.stderr")), "[REDACTED_H03_CREDENTIAL]"
     assert_equal ["run.stderr"], run[:result]["redactions"]
@@ -395,6 +416,31 @@ class VibeLauncherPrototypeTest < Minitest::Test
       run = run_launcher(mode, execute: true)
       assert_equal 2, run[:code], mode
       assert_equal "failed", run[:result]["status"], mode
+      assert_equal 1, run[:runner].headless_calls.length, mode
+    end
+  end
+
+  # The pinned Vibe 3.2.9 export contract rejects sandbox visibility, retention,
+  # model shape/alias drift, unapproved tools/effects, and invalid assistant text.
+  def test_vibe_3_2_9_contract_drift_is_rejected
+    {
+      "sandbox_flag" => "effective config drift: sandbox visibility",
+      "sandbox_visible" => "effective config drift: sandbox visibility",
+      "retains_processes" => "effective config drift: headless_keep_processes",
+      "retention_missing" => "effective config drift: headless_keep_processes",
+      "models_array" => "effective config drift: models type",
+      "model_alias_drift" => "effective config drift: models type",
+      "unapproved_tool" => "unapproved tool in final output",
+      "bare_tool" => "unapproved tool in final output",
+      "forbidden_effect" => "forbidden effect in final output",
+      "control_text" => "invalid assistant text",
+      "tab_text" => "invalid assistant text",
+      "blank_text" => "empty final response"
+    }.each do |mode, message|
+      run = run_launcher(mode, execute: true)
+      assert_equal 2, run[:code], mode
+      assert_equal "failed", run[:result]["status"], mode
+      assert_includes run[:result]["errors"].join("\n"), message, mode
       assert_equal 1, run[:runner].headless_calls.length, mode
     end
   end

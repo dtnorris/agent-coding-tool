@@ -14,7 +14,7 @@ require "uri"
 module VibeLauncher
   AUTHORIZATION_SCHEMA = "vibe-launcher-authorization/v1"
   EVIDENCE_SCHEMA = "vibe-launcher-evidence/v1"
-  VIBE_VERSION = "3.2.7"
+  VIBE_VERSION = "3.2.9"
   ALLOWED_TOOLS = %w[read_file write_file edit].freeze
   DISABLED_TOOLS = %w[bash git_bash powershell web_search fetch task subagent background_process skill].freeze
   FORBIDDEN_ARGV = %w[--trust --auto-approve --yolo --resume --continue --add-dir --worktree --agent-socket].freeze
@@ -221,7 +221,7 @@ module VibeLauncher
     end
   end
 
-  # Strict parser for the pinned Vibe 3.2.7 export.json contract.
+  # Strict parser for the pinned Vibe 3.2.9 export.json contract.
   module Export
     module_function
 

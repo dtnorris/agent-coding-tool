@@ -597,6 +597,30 @@ class H07AVerifierReportTest < Minitest::Test
   end
 end
 
+# Exercises the independent verifier's case-status contract without physical probes.
+class H07AVerifierCaseStatusTest < Minitest::Test
+  # Accepts the pending A10 sentinel, rejects split tokens, and preserves the A10 gate.
+  def test_verifier_case_status_validation
+    cases = H07AVerify::CASE_IDS.to_h { |id| [id, { "status" => "NOT RUN" }] }
+    verifier = H07AVerify::Verification.allocate
+    verifier.instance_variable_set(:@result, { "cases" => cases })
+    verifier.instance_variable_set(:@manifest_paths, [])
+
+    verifier.send(:verify_cases)
+
+    %w[NOT RUN].each do |invalid_status|
+      cases["A0"]["status"] = invalid_status
+      error = assert_raises(H07AVerify::Error) { verifier.send(:verify_cases) }
+      assert_equal "invalid case status: A0", error.message
+    end
+
+    cases["A0"]["status"] = "NOT RUN"
+    cases["A10"]["status"] = "PASS"
+    error = assert_raises(H07AVerify::Error) { verifier.send(:verify_cases) }
+    assert_equal "harness performed A10", error.message
+  end
+end
+
 # Exercises the A1 environment contract on the probe and independent verifier
 # without launching processes or writing physical probe evidence.
 class H07AA1EnvironmentTest < Minitest::Test

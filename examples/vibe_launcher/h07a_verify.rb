@@ -513,7 +513,7 @@ module H07AVerify
       Util.fields(cases, CASE_IDS, "cases")
       CASE_IDS.each do |id|
         Util.fields(cases[id], %w[status], "case #{id}", optional: %w[error])
-        unless %w[PASS FAIL BLOCKED NOT RUN].include?(cases[id]["status"])
+        unless ["PASS", "FAIL", "BLOCKED", "NOT RUN"].include?(cases[id]["status"])
           raise Error, "invalid case status: #{id}"
         end
       end

@@ -24,7 +24,7 @@ The launcher defaults to preflight only. Its execute path:
   direct argv without a launcher-built shell; one new process group; bounded
   capture; and one headless attempt. There is no fallback, retry, or resume.
 - Pins absolute Git and Vibe executable paths and SHA-256 hashes. The only
-  accepted Vibe version is 3.2.7.
+  accepted Vibe version is 3.2.9.
 - Rechecks source HEAD, remote, clean status, file bytes/modes, and Git index
   bytes after the attempt. Evidence is retained rather than automatically cleaned.
 - Strictly parses the export, outcome/exit mapping, limits, effective safety
@@ -104,7 +104,7 @@ optional field:
 - `schema`: `vibe-launcher-authorization/v1`.
 - `repository`: absolute realpath `path`, 40-character `head`, and `remote_url`.
 - `executables`: absolute realpath `git` and `vibe` paths with SHA-256 hashes;
-  Vibe also declares version `3.2.7`.
+  Vibe also declares version `3.2.9`.
 - `credential_env`: an operator-named `H03_*_API_KEY` variable. Preflight does
   not need its value. Never put the credential in JSON or command arguments.
 - `model`: one full, non-`latest` model alias/name, HTTPS `api_base`, context and

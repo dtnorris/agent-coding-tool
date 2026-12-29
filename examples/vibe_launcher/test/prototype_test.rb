@@ -568,7 +568,7 @@ class VibeLauncherPrototypeTest < Minitest::Test
         "git" => { "path" => File.realpath(@fake_git), "sha256" => Digest::SHA256.file(@fake_git).hexdigest },
         "vibe" => {
           "path" => File.realpath(@fake_vibe), "sha256" => Digest::SHA256.file(@fake_vibe).hexdigest,
-          "version" => "3.2.7"
+          "version" => "3.2.9"
         }
       },
       "credential_env" => "H03_TEST_API_KEY",

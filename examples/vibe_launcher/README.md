@@ -28,8 +28,13 @@ The launcher defaults to preflight only. Its execute path:
 - Rechecks source HEAD, remote, clean status, file bytes/modes, and Git index
   bytes after the attempt. Evidence is retained rather than automatically cleaned.
 - Strictly parses the export, outcome/exit mapping, limits, effective safety
-  config, and final response. Warnings, subagents, unknown fields, truncation,
-  missing evidence, and config drift fail closed.
+  config, and final response. For Vibe 3.2.9, the effective model config must be
+  keyed by alias, the disabled sandbox settings must be omitted from the export,
+  and headless process retention must be off. The generated config leaves
+  automatic compaction at Vibe's model-specific default. Final responses accept
+  the three fully qualified file-tool names and line feeds in assistant text;
+  other control characters remain forbidden. Warnings, subagents, unknown
+  fields, truncation, missing evidence, and config drift fail closed.
 
 This is a restricted workflow, **not a security sandbox**. In particular:
 

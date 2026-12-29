@@ -16,7 +16,8 @@ module VibeLauncher
   EVIDENCE_SCHEMA = "vibe-launcher-evidence/v1"
   VIBE_VERSION = "3.2.9"
   ALLOWED_TOOLS = %w[read_file write_file edit].freeze
-  DISABLED_TOOLS = %w[bash git_bash powershell web_search fetch task subagent background_process skill].freeze
+  FINAL_RESPONSE_TOOLS = %w[file_system.read_file file_system.write_file file_system.edit].freeze
+  DISABLED_TOOLS = %w[bash git_bash powershell web_search fetch subagent background_process skill].freeze
   FORBIDDEN_ARGV = %w[--trust --auto-approve --yolo --resume --continue --add-dir --worktree --agent-socket].freeze
   REQUIRED_HELP = %w[--workdir --prompt-file --system-prompt-file --output-dir --output --model --thinking
                      --approval-policy --max-turns --max-tokens --max-price --time-limit
@@ -32,11 +33,11 @@ module VibeLauncher
   EXPORT_OPTIONAL = %w[warnings subagents].freeze
   FALSE_CONFIG_KEYS = %w[
     enable_mcp enable_connectors enable_auto_approve enable_subagents
-    enable_background_processes enable_update_checks enable_notifications enable_telemetry
+    enable_background_processes headless_keep_processes enable_update_checks enable_notifications enable_telemetry
     enable_otel enable_model_catalog enable_builtin_models enable_pr_monitoring
     experimental_enable_remote_plugins experimental_enable_registry_skills
     experimental_enable_document_library_connector experimental_enable_mistral_mcp_connector
-    experimental_enable_sandbox experimental_shared_app_server experimental_target_runtime
+    experimental_shared_app_server experimental_target_runtime
   ].freeze
   CAPTURE_LIMIT = 1_048_576
   EXPORT_LIMIT = 8_388_608
@@ -322,7 +323,7 @@ module VibeLauncher
       blocks = entry["content"]
       raise Error, "invalid assistant content" unless blocks.is_a?(Array)
       text = blocks.select { |block| block.is_a?(Hash) && block["type"] == "text" }.map do |block|
-        Validate.string(block["text"], "assistant text", maximum: CAPTURE_LIMIT, empty: true)
+        assistant_text(block["text"])
       end.join("\n\n")
       raise Error, "empty final response" if text.strip.empty?
       text
@@ -330,11 +331,20 @@ module VibeLauncher
       raise Error, "invalid final output JSON: #{error.message}"
     end
 
+    # Returns bounded assistant prose, allowing line feeds but refusing all other control characters.
+    def assistant_text(value)
+      unless value.is_a?(String) && value.valid_encoding? && value.bytesize <= CAPTURE_LIMIT &&
+             !value.delete("\n").match?(/[[:cntrl:]]/)
+        raise Error, "invalid assistant text"
+      end
+      value
+    end
+
     # Recursively refuses process effects and tool names outside the allowlist.
     def inspect_entry(value)
       case value
       when Hash
-        if value["toolName"] && !ALLOWED_TOOLS.include?(value["toolName"])
+        if value["toolName"] && !FINAL_RESPONSE_TOOLS.include?(value["toolName"])
           raise Error, "unapproved tool in final output"
         end
         if %w[process subagent background_process].include?(value["type"])
@@ -797,6 +807,10 @@ module VibeLauncher
       }
       expected_scalars.merge!(FALSE_CONFIG_KEYS.to_h { |key| [key, false] })
       expected_scalars.each { |key, expected| raise Error, "effective config drift: #{key}" unless config[key] == expected }
+      # Vibe 3.2.9 hides both sandbox keys from effective exports when its flag is false.
+      if config.key?("experimental_enable_sandbox") || config.key?("sandbox")
+        raise Error, "effective config drift: sandbox visibility"
+      end
       disabled = config["disabled_tools"]
       unless disabled.is_a?(Array) && disabled.all? { |tool| tool.is_a?(String) } && (DISABLED_TOOLS - disabled).empty?
         raise Error, "effective config drift: disabled_tools"
@@ -819,10 +833,10 @@ module VibeLauncher
         raise Error, "effective config drift: provider"
       end
       models = config["models"]
-      unless models.is_a?(Array) && models.all? { |entry| entry.is_a?(Hash) }
+      unless models.is_a?(Hash) && models.all? { |model_alias, entry| entry.is_a?(Hash) && entry["alias"] == model_alias }
         raise Error, "effective config drift: models type"
       end
-      model = models.find { |entry| entry["alias"] == @model["alias"] }
+      model = models[@model["alias"]]
       expected_model = {
         "name" => @model["name"], "provider" => "mistral",
         "max_context_length" => @model["max_context_length"], "max_output_tokens" => @model["max_output_tokens"],
@@ -1132,7 +1146,7 @@ module VibeLauncher
         "allowed_models" => [@model["name"]], "enabled_tools" => ALLOWED_TOOLS,
         "disabled_tools" => DISABLED_TOOLS, "outside_workdir" => "deny",
         "enable_mcp" => false, "enable_connectors" => false, "enable_auto_approve" => false,
-        "enable_subagents" => false, "enable_background_processes" => false,
+        "enable_subagents" => false, "enable_background_processes" => false, "headless_keep_processes" => false,
         "enable_update_checks" => false, "enable_notifications" => false,
         "enable_telemetry" => false, "enable_otel" => false, "enable_pr_monitoring" => false,
         "enable_model_catalog" => false, "enable_builtin_models" => false,
@@ -1163,7 +1177,6 @@ module VibeLauncher
                 "input_price = #{@model['input_price_per_million']}",
                 "output_price = #{@model['output_price_per_million']}",
                 "cached_input_price = #{@model['cached_input_price_per_million']}",
-                "auto_compact_threshold = #{@model['max_context_length'] - @model['max_output_tokens']}",
                 "thinking = \"off\"", "thinking_levels = [\"off\"]", "supports_images = false", ""]
       ALLOWED_TOOLS.each do |tool|
         lines += ["[tools.#{tool}]", "permission = \"always\"", "outside_workdir = \"deny\"", ""]

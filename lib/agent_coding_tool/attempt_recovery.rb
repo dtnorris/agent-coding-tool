@@ -385,11 +385,27 @@ module AgentCodingTool
         raise InvalidState, "history: original prompt checksum/length mismatch" unless
           Digest::SHA256.hexdigest(prompt) == report.fetch("prompt_sha256") && prompt.bytesize == report.fetch("prompt_bytes")
       end
+      if report["worker"] == "vibe" && report["vibe_evidence_path"]
+        require_relative "native_vibe_worker"
+        NativeVibeWorker.verify_retained!(report, directory)
+      end
       if report["child_pid"]
         expected = %w[prompt_path stdin_path jsonl_path stderr_path final_path].filter_map do |key|
           path = report.fetch(key)
           raise InvalidState, "history: foreign artifact path" unless File.dirname(path) == directory
           path if File.file?(path)
+        end
+        if report["worker"] == "vibe"
+          raise InvalidState, "history: missing Vibe evidence manifest" unless report["vibe_evidence_path"]
+          expected << report.fetch("vibe_evidence_path")
+          report.fetch("vibe_candidates").each do |name, candidate|
+            path = File.join(directory, "vibe-#{name}.patch")
+            unless report.fetch("writable_repositories").include?(name) && candidate.fetch("path") == path &&
+                   Digest::SHA256.hexdigest(checked_file(path)) == candidate.fetch("sha256")
+              raise InvalidState, "history: Vibe candidate identity changed"
+            end
+            expected << path
+          end
         end
         unless report["artifacts"].is_a?(Array) && report.fetch("artifacts").map { |artifact| artifact.fetch("path") }.sort == expected.sort
           raise InvalidState, "history: missing or conflicting artifact inventory"
@@ -542,7 +558,16 @@ module AgentCodingTool
           return :unknown
         end
       end
-      inventory.fetch("entries").each do |entry|
+      entries = inventory.fetch("entries")
+      if report["worker"] == "vibe" && report["fixture"]
+        fixture = report.fetch("fixture")
+        path = fixture.fetch("path")
+        stat = File.lstat(path)
+        return :unknown unless stat.directory? && !stat.symlink? && File.realpath(path) == path &&
+          [stat.dev, stat.ino, stat.uid] == fixture.values_at("device", "inode", "uid")
+        entries = entries + [{ "path" => path }]
+      end
+      entries.each do |entry|
         next unless File.directory?(entry.fetch("path"))
         output, error, status = @capture.capture3("lsof", "-n", "-P", "+D", entry.fetch("path"))
         return :active if status.exitstatus == 0 && !output.strip.empty?

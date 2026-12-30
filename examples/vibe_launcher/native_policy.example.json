@@ -1,0 +1,101 @@
+{
+  "schema": "act-vibe-policy/v1",
+  "host": "REVIEWED_SOCKET_HOSTNAME",
+  "executables": {
+    "git": {
+      "path": "/usr/bin/git",
+      "sha256": "REVIEWED_GIT_SHA256"
+    },
+    "vibe": {
+      "path": "/absolute/qualified/vibe",
+      "sha256": "REVIEWED_VIBE_SHA256",
+      "version": "3.2.9"
+    }
+  },
+  "runtime_files": {
+    "/absolute/qualified/site-packages/mistral_vibe-3.2.9.dist-info/RECORD": "REVIEWED_SHA256",
+    "/absolute/qualified/site-packages/mistralai_vibe_harness-0.1.53.dist-info/RECORD": "REVIEWED_SHA256",
+    "/absolute/qualified/site-packages/mistralai_vibe_local_harness/vibe/adapters/generic/_openai_chat.py": "REVIEWED_SHA256"
+  },
+  "model": {
+    "alias": "mistral-5-0-flash",
+    "name": "mistral-5-0-flash",
+    "provider": "mistral",
+    "api_base": "https://api.mistral.ai/v1",
+    "max_context_length": 1000000,
+    "max_output_tokens": 4096,
+    "input_price_per_million": 0.21,
+    "output_price_per_million": 0.6,
+    "cached_input_price_per_million": 0.025
+  },
+  "limits": {},
+  "repositories": {
+    "example-repository": {
+      "remote_url": "git@github.com:OWNER/REPO.git",
+      "paths": [
+        "src/",
+        "test/"
+      ],
+      "new_paths": [
+        "src/",
+        "test/"
+      ]
+    },
+    "agent-coding-tool-data": {
+      "remote_url": "git@github.com:OWNER/agent-coding-tool-data.git",
+      "paths": [
+        "tasks/${task_id}.yml"
+      ],
+      "new_paths": []
+    }
+  },
+  "approval": {
+    "environment": "REVIEWED_QUALIFIED_HOST",
+    "approved_argv": [
+      "/absolute/qualified/vibe",
+      "--workdir",
+      "${workspace}",
+      "--prompt-file",
+      "${prompt_file}",
+      "--system-prompt-file",
+      "${system_prompt_file}",
+      "--output-dir",
+      "${export_dir}",
+      "--output",
+      "json",
+      "--model",
+      "mistral-5-0-flash",
+      "--thinking",
+      "off",
+      "--approval-policy",
+      "accept-edits",
+      "--enabled-tools",
+      "read_file",
+      "--enabled-tools",
+      "write_file",
+      "--enabled-tools",
+      "edit",
+      "--disabled-tools",
+      "bash",
+      "--disabled-tools",
+      "git_bash",
+      "--disabled-tools",
+      "powershell",
+      "--disabled-tools",
+      "web_search",
+      "--disabled-tools",
+      "fetch",
+      "--disabled-tools",
+      "subagent",
+      "--disabled-tools",
+      "background_process",
+      "--disabled-tools",
+      "skill"
+    ],
+    "evidence": [],
+    "provider_spend_cap_verified": false,
+    "independent_limits_verified": false,
+    "physical_no_shell_probes_passed": false,
+    "real_execution_approved": false
+  }
+}

@@ -126,7 +126,7 @@ module VibeLauncher
     # Spawns exactly once, with no shell and no inherited environment. Timeouts
     # and interrupts target only the child's process group, never the caller's.
     def run(argv, cwd:, env:, seconds:)
-      raise Error, "nonpositive command deadline" unless seconds.positive?
+      raise Error, "nonpositive command deadline" unless seconds.nil? || seconds.positive?
       pid = nil
       readers = []
       out_read = out_write = err_read = err_write = nil
@@ -188,8 +188,10 @@ module VibeLauncher
       io.close unless io.closed?
     end
 
-    # Waits for one direct child for a finite interval; nil means still running.
+    # Waits for one direct child, indefinitely only when native policy allows
+    # no deadline. A finite interval returns nil when the child is still running.
     def wait_for(pid, seconds)
+      return Process.wait2(pid).last if seconds.nil?
       Timeout.timeout(seconds) { Process.wait2(pid).last }
     rescue Timeout::Error
       nil
@@ -283,7 +285,7 @@ module VibeLauncher
       raise Error, "unsafe journal_dir" if value.start_with?("/") || value.split("/").include?("..")
     end
 
-    # Requires the export limits to equal the operator-approved finite limits.
+    # Requires exactly the authorized limits; null represents an omitted native limit.
     def validate_limits(value, expected)
       Validate.fields(value, %w[max_turns max_price max_tokens time_limit_s], "limits")
       actual = [value["max_turns"], value["max_price"], value["max_tokens"], value["time_limit_s"]]
@@ -537,10 +539,10 @@ module VibeLauncher
     end
 
     # Validates the separate execution consent declaration and argv template.
-    def validate_approval_authorization
+    def validate_approval_authorization(optional: [])
       @approval = @authorization["approval"]
       Validate.fields(@approval, %w[environment approved_argv evidence independent_limits_verified
-                                   physical_no_shell_probes_passed real_execution_approved], "approval")
+                                   physical_no_shell_probes_passed real_execution_approved], "approval", optional: optional)
       Validate.string(@approval["environment"], "approval environment", empty: true)
       unless @approval["approved_argv"].is_a?(Array) && @approval["approved_argv"].all? { |arg| arg.is_a?(String) }
         raise Error, "approved_argv must be a string array"
@@ -700,6 +702,10 @@ module VibeLauncher
 
     # Constructs the exact direct argv. No fallback executable or retry exists.
     def build_argv
+      limit_argv = { "max_turns" => "--max-turns", "max_tokens" => "--max-tokens",
+                     "max_price_usd" => "--max-price", "time_limit_seconds" => "--time-limit" }.flat_map do |key, flag|
+        @limits[key].nil? ? [] : [flag, @limits[key].to_s]
+      end
       [
         @executables["vibe"]["path"],
         "--workdir", @workspace,
@@ -710,10 +716,7 @@ module VibeLauncher
         "--model", @model["alias"],
         "--thinking", "off",
         "--approval-policy", "accept-edits",
-        "--max-turns", @limits["max_turns"].to_s,
-        "--max-tokens", @limits["max_tokens"].to_s,
-        "--max-price", @limits["max_price_usd"].to_s,
-        "--time-limit", @limits["time_limit_seconds"].to_s,
+        *limit_argv,
         *ALLOWED_TOOLS.flat_map { |tool| ["--enabled-tools", tool] },
         *DISABLED_TOOLS.flat_map { |tool| ["--disabled-tools", tool] }
       ]
@@ -788,7 +791,8 @@ module VibeLauncher
         raise Error, "missing or unsafe session journal"
       end
       usage = export["usage"]
-      if usage["total_tokens"] > @limits["max_tokens"] || export["cost_usd"] > @limits["max_price_usd"]
+      if (@limits["max_tokens"] && usage["total_tokens"] > @limits["max_tokens"]) ||
+         (@limits["max_price_usd"] && export["cost_usd"] > @limits["max_price_usd"])
         raise Error, "reported usage exceeds authorized cap"
       end
     end
@@ -1161,7 +1165,9 @@ module VibeLauncher
         "compaction_max_output_tokens" => @model["max_output_tokens"],
         "enable_file_autocomplete" => false, "file_watcher_for_autocomplete" => false
       }
-      lines = scalars.map { |key, value| "#{key} = #{toml(value)}" }
+      # With no native worker deadline, retain Vibe's own per-request defaults.
+      # The external prototype still requires a finite deadline.
+      lines = scalars.reject { |_key, value| value.nil? }.map { |key, value| "#{key} = #{toml(value)}" }
       lines += ["", "[experiments]", "enable = false", "",
                 "[session_logging]", "enabled = true", "generate_titles = false",
                 "save_dir = #{toml(File.join(@vibe_home, 'logs', 'session'))}", "",

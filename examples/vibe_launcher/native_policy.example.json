@@ -28,13 +28,7 @@
     "output_price_per_million": 0.6,
     "cached_input_price_per_million": 0.025
   },
-  "limits": {
-    "max_turns": 8,
-    "max_tokens": 50000,
-    "max_price_usd": 0.03,
-    "time_limit_seconds": 90,
-    "wall_clock_seconds": 120
-  },
+  "limits": {},
   "repositories": {
     "example-repository": {
       "remote_url": "git@github.com:OWNER/REPO.git",
@@ -75,14 +69,6 @@
       "off",
       "--approval-policy",
       "accept-edits",
-      "--max-turns",
-      "8",
-      "--max-tokens",
-      "50000",
-      "--max-price",
-      "0.03",
-      "--time-limit",
-      "90",
       "--enabled-tools",
       "read_file",
       "--enabled-tools",
@@ -107,6 +93,7 @@
       "skill"
     ],
     "evidence": [],
+    "provider_spend_cap_verified": false,
     "independent_limits_verified": false,
     "physical_no_shell_probes_passed": false,
     "real_execution_approved": false

@@ -332,7 +332,19 @@ HTTPS Mistral provider. Installed Vibe 3.2.9, harness 0.1.53 and the local
 reasoning-replay patch require their actual reviewed hashes, not merely
 version labels.
 
-Each explicit `act launch TASK --vibe` requests one bounded attempt under
+Native ACT supplies no default max-turns, max-tokens, max-price, worker
+deadline, or host deadline. Use `"limits": {}` and omit the four Vibe limit
+flags from the approved argv template. Each individual limit remains optional;
+explicit positive values are validated and bound to the exact argv/export.
+When omitting any limit, set `provider_spend_cap_verified` true only after
+reviewing an independently enforced finite spending cap on the Mistral API key
+or workspace used by ACT, and record that review alongside the existing
+approval evidence. ACT cannot inspect account billing settings and this
+attestation is not a provider-side verification. The operator owns ongoing
+cap/key validity. The original external H03/H09 prototype still requires its
+five positive finite limits.
+
+Each explicit `act launch TASK --vibe` requests one attempt under
 the standing policy; it is not a subscription authorization for automatic
 launches, retries, publication or additional inference. The normal ACT
 preparation and prior-attempt restrictions still apply. A fresh unique

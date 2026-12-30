@@ -18,6 +18,7 @@ module AgentCodingTool
       "input_price_per_million" => 0.21, "output_price_per_million" => 0.6,
       "cached_input_price_per_million" => 0.025
     }.freeze
+    LIMIT_KEYS = %w[max_turns max_tokens max_price_usd time_limit_seconds wall_clock_seconds].freeze
     INPUT_LIMIT = 32 * 1024 * 1024
     EVIDENCE_LIMIT = 128 * 1024 * 1024
 
@@ -270,6 +271,42 @@ module AgentCodingTool
 
     private
 
+    # Native ACT has no default session/turn/price/time caps. Only explicit
+    # finite values are passed through; the external prototype is unchanged.
+    # Invalid values or inconsistent explicit deadlines refuse before launch.
+    def validate_limits_authorization
+      limits = @authorization.fetch("limits")
+      VibeLauncher::Validate.fields(limits, [], "native Vibe limits", optional: LIMIT_KEYS)
+      @limits = LIMIT_KEYS.to_h { |key| [key, limits[key]] }
+      @authorization["limits"] = @limits
+      unless @limits["max_turns"].nil?
+        VibeLauncher::Validate.integer(@limits["max_turns"], "max_turns", minimum: 1, maximum: 1000)
+      end
+      unless @limits["max_tokens"].nil?
+        VibeLauncher::Validate.integer(@limits["max_tokens"], "max_tokens", minimum: 1, maximum: 2**63 - 1)
+      end
+      %w[max_price_usd time_limit_seconds wall_clock_seconds].each do |key|
+        VibeLauncher::Validate.number(@limits[key], key) unless @limits[key].nil?
+      end
+      if @limits["wall_clock_seconds"] && @limits["time_limit_seconds"] &&
+         @limits["wall_clock_seconds"] <= @limits["time_limit_seconds"]
+        raise VibeLauncher::Error, "wall clock must exceed the Vibe time limit"
+      end
+    end
+
+    # A standing, independently enforced provider-side spend cap must be
+    # operator-attested before omitting any H09 limit. This does not verify
+    # Mistral's account settings or authorize a paid run by itself.
+    def validate_approval_authorization
+      super(optional: %w[provider_spend_cap_verified])
+      if @approval.key?("provider_spend_cap_verified")
+        VibeLauncher::Validate.boolean(@approval["provider_spend_cap_verified"], "provider_spend_cap_verified")
+      end
+      if @limits.values.any?(&:nil?) && @approval["provider_spend_cap_verified"] != true
+        raise VibeLauncher::Error, "verified provider spending cap required when native limits are omitted"
+      end
+    end
+
     # Reads only literal selected assignments from the private Vibe dotenv.
     # No eval, sourcing, expansion, unrelated environment forwarding or logging.
     def read_policy_file
@@ -416,7 +453,7 @@ module AgentCodingTool
       usage = export.fetch("usage")
       unless usage.fetch("total_tokens") == usage.fetch("input_tokens") + usage.fetch("output_tokens") &&
              usage.fetch("cached_input_tokens") <= usage.fetch("input_tokens") &&
-             export.fetch("steps") <= @limits.fetch("max_turns")
+             (@limits.fetch("max_turns").nil? || export.fetch("steps") <= @limits.fetch("max_turns"))
         raise VibeLauncher::Error, "inconsistent Vibe usage/turn evidence"
       end
       paths = Dir.glob(File.join(@export_dir, "session", "**", "*.jsonl"))

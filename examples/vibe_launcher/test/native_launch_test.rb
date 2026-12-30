@@ -14,8 +14,10 @@ require_relative "../../../lib/agent_coding_tool/native_vibe_worker"
 class NativeVibeLaunchTest < Minitest::Test
   ROOT = File.realpath(File.expand_path("../../..", __dir__))
   MODEL = AgentCodingTool::NativeVibeWorker::MODEL
-  LIMITS = { "max_turns" => 8, "max_tokens" => 50_000, "max_price_usd" => 0.03,
-             "time_limit_seconds" => 20, "wall_clock_seconds" => 30 }.freeze
+  EXPLICIT_LIMITS = { "max_turns" => 8, "max_tokens" => 50_000, "max_price_usd" => 0.03,
+                      "time_limit_seconds" => 20, "wall_clock_seconds" => 30 }.freeze
+  LIMIT_FLAGS = { "max_turns" => "--max-turns", "max_tokens" => "--max-tokens",
+                  "max_price_usd" => "--max-price", "time_limit_seconds" => "--time-limit" }.freeze
 
   # Runs only synthetic fixture Git operations and reports exact failures.
   def git(cwd, *arguments)
@@ -113,7 +115,7 @@ class NativeVibeLaunchTest < Minitest::Test
 
   # Installs one deterministic synthetic executable. It never contacts a
   # provider, never opens actual source roots, and has no production credentials.
-  def fake_vibe(mode)
+  def fake_vibe(mode, limits)
     path = File.join(@root, "vibe")
     now = Time.now.utc.iso8601
     config = effective_config
@@ -123,9 +125,11 @@ class NativeVibeLaunchTest < Minitest::Test
       "usage" => { "input_tokens" => 10, "output_tokens" => 5, "cached_input_tokens" => 0, "total_tokens" => 15 },
       "cost_usd" => 0.001, "steps" => 3, "config" => config, "schema_version" => 1,
       "vibe_version" => "3.2.9", "journal_dir" => "session", "started_at" => now, "ended_at" => now,
-      "limits" => { "max_turns" => 8, "max_tokens" => 50_000, "max_price" => 0.03, "time_limit_s" => 20 },
+      "limits" => { "max_turns" => limits["max_turns"], "max_tokens" => limits["max_tokens"],
+                    "max_price" => limits["max_price_usd"], "time_limit_s" => limits["time_limit_seconds"] },
       "exit_code" => 0
     }
+    export["limits"]["max_tokens"] = 50000 if mode == :unexpected_limit
     final = [
       { "type" => "effect", "toolName" => "file_system.read_file" },
       { "type" => "effect", "toolName" => "file_system.write_file" },
@@ -149,6 +153,8 @@ class NativeVibeLaunchTest < Minitest::Test
       def option(flag)
         ARGV.fetch(ARGV.index(flag) + 1)
       end
+      #{LIMIT_FLAGS.map { |key, flag| limits[key].nil? ? "abort 'unexpected default limit' if ARGV.include?(#{flag.inspect})" :
+                                         "abort 'wrong explicit limit' unless option(#{flag.inspect}) == #{limits[key].to_s.inspect}" }.join("\n")}
       cwd = option("--workdir")
       abort "not isolated" unless File.realpath(Dir.pwd) == cwd && !File.exist?(File.join(cwd, "alpha", ".git"))
       abort "input missing" unless File.read(File.join(cwd, "reader", "file.txt")) == "before reader\\n"
@@ -173,8 +179,9 @@ class NativeVibeLaunchTest < Minitest::Test
 
   # Configures a private standing policy in a synthetic HOME only, then returns
   # the streamlined public command. No production authorization is usable here.
-  def configure_policy(mode: :success, bad_argv: false, bad_host: false, missing_repo: false)
-    vibe = fake_vibe(mode)
+  def configure_policy(mode: :success, bad_argv: false, bad_host: false, missing_repo: false,
+                       limits: {}, provider_cap: true)
+    vibe = fake_vibe(mode, limits)
     git_path = File.realpath(ENV.fetch("PATH").split(File::PATH_SEPARATOR).map { |dir| File.join(dir, "git") }.find { |path| File.executable?(path) && File.file?(path) })
     executables = { "git" => { "path" => git_path, "sha256" => Digest::SHA256.file(git_path).hexdigest },
                     "vibe" => { "path" => vibe, "sha256" => Digest::SHA256.file(vibe).hexdigest, "version" => "3.2.9" } }
@@ -188,7 +195,7 @@ class NativeVibeLaunchTest < Minitest::Test
     argv = [vibe, "--workdir", "${workspace}", "--prompt-file", "${prompt_file}",
             "--system-prompt-file", "${system_prompt_file}", "--output-dir", "${export_dir}", "--output", "json",
             "--model", "mistral-5-0-flash", "--thinking", "off", "--approval-policy", "accept-edits",
-            "--max-turns", "8", "--max-tokens", "50000", "--max-price", "0.03", "--time-limit", "20",
+            *LIMIT_FLAGS.flat_map { |key, flag| limits[key].nil? ? [] : [flag, limits[key].to_s] },
             *%w[read_file write_file edit].flat_map { |name| ["--enabled-tools", name] },
             *%w[bash git_bash powershell web_search fetch subagent background_process skill].flat_map { |name| ["--disabled-tools", name] }]
     argv << "--resume" if bad_argv
@@ -196,8 +203,9 @@ class NativeVibeLaunchTest < Minitest::Test
       "schema" => "act-vibe-policy/v1", "host" => bad_host ? "wrong-fixture-host" : Socket.gethostname,
       "repositories" => missing_repo ? @scopes.reject { |name, _| name == "reader" } : @scopes,
       "executables" => executables, "runtime_files" => runtime,
-      "model" => MODEL, "limits" => LIMITS,
+      "model" => MODEL, "limits" => limits,
       "approval" => { "environment" => "synthetic only", "approved_argv" => argv, "evidence" => ["synthetic fixture"],
+                      "provider_spend_cap_verified" => provider_cap,
                       "independent_limits_verified" => true, "physical_no_shell_probes_passed" => true,
                       "real_execution_approved" => true }
     }
@@ -230,6 +238,8 @@ class NativeVibeLaunchTest < Minitest::Test
       assert_equal report.fetch("vibe_authorization_sha256"), Digest::SHA256.hexdigest(bytes)
       refute_includes bytes, "synthetic-not-a-real-credential"
       generated = JSON.parse(bytes)
+      assert generated.fetch("limits").values.all?(&:nil?)
+      assert_empty generated.fetch("argv") & LIMIT_FLAGS.values
       assert_equal "T", generated.fetch("task_id")
       assert_equal report.fetch("invocation_id"), generated.fetch("invocation_id")
       assert_equal report.fetch("vibe_policy_sha256"), generated.fetch("policy_sha256")
@@ -272,6 +282,30 @@ class NativeVibeLaunchTest < Minitest::Test
     end
   end
 
+  # An omitted limit requires a separate standing provider-cap attestation.
+  def test_no_provider_cap_refuses_before_attempt
+    fixture do
+      code, _out, err = cli(*configure_policy(provider_cap: false))
+      assert_equal 2, code
+      assert_includes err, "provider spending cap required"
+      assert_empty Dir.glob("#{@data}-runs/T/*/handoff.json")
+      refute YAML.safe_load_file(File.join(@data, "state", "T.yml"))["started_at"]
+    end
+  end
+
+  # Explicit legacy limits remain supported without new default caps.
+  def test_explicit_limits_remain_supported
+    fixture do
+      code, out, err = cli(*configure_policy(limits: EXPLICIT_LIMITS, provider_cap: false))
+      assert_equal 0, code, "#{out}\n#{err}"
+      report = handoff
+      assert_equal "exited", report.fetch("status")
+      generated = JSON.parse(File.binread(File.join(report.fetch("fixture").fetch("path"), "vibe", "authorization.json")))
+      assert_equal EXPLICIT_LIMITS, generated.fetch("limits")
+      assert_equal LIMIT_FLAGS.values.sort, (generated.fetch("argv") & LIMIT_FLAGS.values).sort
+    end
+  end
+
   # The policy must cover each task repository before the bounded child starts.
   def test_unapproved_repository_refuses_before_reservation
     fixture do
@@ -306,7 +340,7 @@ class NativeVibeLaunchTest < Minitest::Test
 
   # Negative public journeys exercise actual strict export and path checks.
   def test_bad_export_and_scope_changes_never_yield_accepted_candidate
-    %i[bad_export read_only_change new_path].each do |mode|
+    %i[bad_export read_only_change new_path unexpected_limit].each do |mode|
       fixture do
         code, _out, err = cli(*configure_policy(mode: mode))
         assert_equal 2, code, err

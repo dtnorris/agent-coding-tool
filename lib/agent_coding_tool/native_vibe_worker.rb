@@ -27,7 +27,7 @@ module AgentCodingTool
     # Loads the standing private host policy and local credential without
     # sourcing shell code. --vibe explicitly requests one attempt under it.
     # No child starts, no checkout or lifecycle resource is created here.
-    def initialize(out:, err:)
+    def initialize(out:, err:, runner: nil)
       @policy_path = File.join(ENV.fetch("HOME"), ".vibe", ".env")
       @policy_bytes, @local_key = read_policy_file
       @policy_digest = Digest::SHA256.hexdigest(@policy_bytes)
@@ -43,7 +43,7 @@ module AgentCodingTool
       end
       super(authorization_path: @policy_path, evidence_dir: nil, execute: true,
             env: { CREDENTIAL_ENV => @local_key }, out: out, err: err,
-            runner: VibeLauncher::CommandRunner.new(on_spawn: ->(pid) { @on_worker_spawn&.call(pid) if @executing }))
+            runner: runner || VibeLauncher::CommandRunner.new(on_spawn: ->(pid) { @on_worker_spawn&.call(pid) if @executing }))
       @authorization = @policy.slice("executables", "runtime_files", "model", "limits", "approval")
                             .merge("schema" => SCHEMA, "credential_env" => CREDENTIAL_ENV,
                                    "policy_sha256" => @policy_digest)

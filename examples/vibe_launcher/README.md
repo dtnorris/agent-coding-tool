@@ -407,7 +407,17 @@ Offline qualification (no Mistral requests):
     bundle exec ruby examples/vibe_launcher/test/prototype_test.rb
     bundle exec rake test:all
 
-The standalone public-entry journey uses three synthetic local repositories,
+The native_launch_test.rb entry point runs the fast, process-free worker tests
+registered in ACT's ordinary acceptance manifest. Files, policy, strict export,
+candidate generation, and retained evidence use the production adapter; only
+external Git and Vibe calls and process liveness observations are modeled.
+No coverage threshold is reduced.
+
+The separate opt-in smoke journey (not part of the routine suite) runs with:
+
+    bundle exec ruby examples/vibe_launcher/test/native_launch_smoke.rb
+
+This public-entry journey uses three synthetic local repositories,
 a temporary HOME/private dotenv and an explicit fake executable. It tests
 the real CLI and reservation/worktree contracts, one generated authorization,
 missing and wrong-host policy, unapproved repository, altered argv, effective

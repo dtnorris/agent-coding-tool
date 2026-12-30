@@ -47,6 +47,7 @@
       "IceboxTest#test_unsafe_reservation_locks_are_refused"
     ],
     "test/cli_test.rb": [
+      "CLITest#test_vibe_launch_rejects_ambiguous_or_missing_authorization",
       "CLITest#test_prepare_prints_worker_recommendation_once_after_complete_prompt_and_keeps_prompt_file_clean",
       "CLITest#test_prepare_prints_astra_recommendation_at_bottom",
       "CLITest#test_prepare_without_worker_recommendation_preserves_existing_output",
@@ -190,6 +191,21 @@
       "FamilyStatusTest#test_batch39_missing_non_ready_and_similar_ids_receive_no_exception",
       "FamilyStatusTest#test_batch39_priority_does_not_bypass_reservations_staleness_or_dependencies",
       "FamilyStatusTest#test_batch39_exception_adds_no_status_probes"
+    ],
+    "test/native_vibe_worker_test.rb": [
+      "NativeVibeWorkerTest#test_modeled_candidate_and_recovery",
+      "NativeVibeWorkerTest#test_public_vibe_dispatch_refusals",
+      "NativeVibeWorkerTest#test_launcher_exit_handoff",
+      "NativeVibeWorkerTest#test_policy_limits_and_consent_refuse_before_execution",
+      "NativeVibeWorkerTest#test_invalid_policy_and_runtime",
+      "NativeVibeWorkerTest#test_refused_source_scopes",
+      "NativeVibeWorkerTest#test_preflight_refusals",
+      "NativeVibeWorkerTest#test_changed_checkout_and_source",
+      "NativeVibeWorkerTest#test_bound_input_and_policy_drift",
+      "NativeVibeWorkerTest#test_invalid_export_never_yields_candidate",
+      "NativeVibeWorkerTest#test_candidate_scope_baseline_and_read_only_refusals",
+      "NativeVibeWorkerTest#test_journal_refusals",
+      "NativeVibeWorkerTest#test_patch_header_and_retained_file_guards"
     ],
     "test/launcher_test.rb": [
       "LauncherTest#test_fake_worker_preload_receives_frozen_same_source_bootstrap",

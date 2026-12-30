@@ -250,21 +250,29 @@ module AgentCodingTool
     end
 
     # Enumerates only regular nonsymlink files under a canonical private root.
-    # Bounded hashing rejects damaged, linked or oversized retained evidence.
+    # Bounded hashing rejects damaged, externally linked or oversized retained
+    # evidence. A hard-linked inode is accepted only when every link to it is
+    # enumerated inside the root, so retained bytes have no alias outside it.
     def self.evidence_files(root)
       unless File.directory?(root) && File.realpath(root) == root && !File.symlink?(root)
         raise InvalidState, "launch Vibe: unsafe retained evidence root"
       end
       total = 0
       files = {}
+      inodes = {}
       Find.find(root) do |path|
         stat = File.lstat(path)
         raise InvalidState, "launch Vibe: foreign evidence entry" unless stat.uid == Process.uid && !stat.symlink?
         next if stat.directory?
-        raise InvalidState, "launch Vibe: nonregular/linked evidence" unless stat.file? && stat.nlink == 1
+        raise InvalidState, "launch Vibe: nonregular/linked evidence" unless stat.file?
+        entry = (inodes[[stat.dev, stat.ino]] ||= [0, stat.nlink])
+        entry[0] += 1
         total += stat.size
         raise InvalidState, "launch Vibe: evidence exceeds retention bound" if total > EVIDENCE_LIMIT
         files[path.delete_prefix(root + "/")] = { "sha256" => Digest::SHA256.file(path).hexdigest, "bytes" => stat.size }
+      end
+      unless inodes.each_value.all? { |count, nlink| count == nlink }
+        raise InvalidState, "launch Vibe: nonregular/linked evidence"
       end
       files
     end
@@ -471,6 +479,14 @@ module AgentCodingTool
         end
       end
       raise VibeLauncher::Error, "missing journal records" if records.zero?
+    end
+
+    # Verifies retained-evidence integrity before the inherited in-place
+    # credential redaction and permission normalization, so a hard link whose
+    # inode has any alias outside the evidence root is refused before writing.
+    def redact_evidence_files
+      self.class.evidence_files(@evidence_dir)
+      super
     end
 
     # Rewrites only Git's no-index file headers, never hunk or binary payload

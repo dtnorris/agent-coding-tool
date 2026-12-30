@@ -28,7 +28,7 @@ class NativeVibeWorkerTest < Minitest::Test
     class UnexpectedRequest < Exception; end
     Status = Struct.new(:exitstatus, :termsig)
     attr_reader :calls, :attempts, :export
-    attr_accessor :mode, :git_fault, :before_call, :on_spawn
+    attr_accessor :mode, :git_fault, :before_call, :on_spawn, :external_link_target
 
     # Binds synthetic executable paths, per-checkout tracked identities and
     # expected export limits. No file or process is created here.
@@ -148,7 +148,35 @@ class NativeVibeWorkerTest < Minitest::Test
       final = [{ "id" => "a", "sessionId" => "synthetic-session", "turnId" => "t",
                  "createdAt" => time, "updatedAt" => time, "generationStatus" => "completed", "type" => "message",
                  "role" => "assistant", "content" => [{ "type" => "text", "text" => "Candidate. Host tests not run." }] }]
+      simulate_plugin_cache(out) if @mode == :internal_links
+      simulate_plugin_cache(out, external: @external_link_target) if @mode == :external_link
       result(argv, JSON.generate(final))
+    end
+
+    # Reproduces the observed Vibe 3.2.9 plugin-cache topology inside the
+    # evidence root: content-addressed blobs hard-linked into package files.
+    # An optional external target adds one alias outside the evidence root.
+    def simulate_plugin_cache(export_dir, external: nil)
+      plugins = File.join(File.dirname(export_dir), "home", ".vibe", "logs", "session", "plugins")
+      blob = File.join(plugins, "blobs", "a2", "a273f15e38506c121209234cce2210c2aaba16456f1e18d6b0b5bf493be00b04")
+      FileUtils.mkdir_p(File.dirname(blob))
+      File.write(blob, "plugin-bytes\n")
+      skill = File.join(plugins, "packages", "6e", "6e7444c4", "skills", "vibe", "SKILL.md")
+      FileUtils.mkdir_p(File.dirname(skill))
+      File.link(blob, skill)
+      icon_blob = File.join(plugins, "blobs", "ed", "ed732b172264db0ec84e0dde4b3436586436dedcfefa6ba8a3ddd227c454a972")
+      FileUtils.mkdir_p(File.dirname(icon_blob))
+      File.write(icon_blob, "icon-bytes\n")
+      %w[6e 6c].each_with_index do |prefix, index|
+        icon = File.join(plugins, "packages", prefix, "pkg#{index}", "ai.mistral.vibe", "icon.json")
+        FileUtils.mkdir_p(File.dirname(icon))
+        File.link(icon_blob, icon)
+      end
+      if external
+        alias_path = File.join(plugins, "blobs", "ff", "external-alias")
+        FileUtils.mkdir_p(File.dirname(alias_path))
+        File.link(external, alias_path)
+      end
     end
 
     # Independently describes the pinned effective config emitted by Vibe.
@@ -624,6 +652,57 @@ class NativeVibeWorkerTest < Minitest::Test
       File.unlink(path)
       File.link(@policy_path, path)
       assert_raises(Error) { Worker.evidence_files(@fixture) }
+    end
+  end
+
+  # Hard links wholly inside the evidence root are retained, matching the
+  # observed Vibe plugin cache; any inode alias outside the root is refused.
+  def test_retained_file_link_containment
+    fixture do
+      blob = File.join(@fixture, "blobs", "a2", "blob")
+      FileUtils.mkdir_p(File.dirname(blob))
+      File.write(blob, "plugin-bytes\n")
+      linked = [File.join(@fixture, "packages", "6e", "SKILL.md"), File.join(@fixture, "packages", "6c", "icon.json")]
+      linked.each do |path|
+        FileUtils.mkdir_p(File.dirname(path))
+        File.link(blob, path)
+      end
+      files = Worker.evidence_files(@fixture)
+      keys = [File.join("blobs", "a2", "blob"), File.join("packages", "6e", "SKILL.md"), File.join("packages", "6c", "icon.json")]
+      assert_equal 1, keys.map { |key| files.fetch(key).fetch("sha256") }.uniq.count
+      File.link(@policy_path, File.join(@fixture, "external-alias"))
+      assert_raises(Error) { Worker.evidence_files(@fixture) }
+    end
+  end
+
+  # A modeled run retaining the observed internal plugin-cache hard links
+  # completes candidate generation, retention and recovery verification.
+  def test_modeled_internal_link_candidate_and_recovery
+    fixture do
+      @runner.mode = :internal_links
+      instance = worker
+      prepare(instance)
+      assert_equal 0, instance.run
+      candidates = instance.candidates!(@run_dir)
+      assert_equal ["alpha"], candidates.keys
+      @report["vibe_evidence_path"] = instance.retain!(@run_dir)
+      Worker.verify_retained!(@report, @run_dir)
+    end
+  end
+
+  # One hard-link alias outside the evidence root fails closed during
+  # evidence finalization, before in-place redaction can write through it.
+  def test_external_link_refused_before_redaction
+    fixture do
+      @runner.mode = :external_link
+      @runner.external_link_target = @policy_path
+      original = File.binread(@policy_path)
+      instance = worker
+      prepare(instance)
+      assert_equal 2, instance.run
+      assert_equal original, File.binread(@policy_path)
+      assert_raises(Error) { instance.candidates!(@run_dir) }
+      assert_empty Dir.glob(File.join(@run_dir, "*.patch"))
     end
   end
 end

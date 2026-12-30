@@ -45,7 +45,10 @@
     "NativeVibeWorkerTest#test_invalid_export_never_yields_candidate": [],
     "NativeVibeWorkerTest#test_candidate_scope_baseline_and_read_only_refusals": [],
     "NativeVibeWorkerTest#test_journal_refusals": [],
-    "NativeVibeWorkerTest#test_patch_header_and_retained_file_guards": []
+    "NativeVibeWorkerTest#test_patch_header_and_retained_file_guards": [],
+    "NativeVibeWorkerTest#test_retained_file_link_containment": [],
+    "NativeVibeWorkerTest#test_modeled_internal_link_candidate_and_recovery": [],
+    "NativeVibeWorkerTest#test_external_link_refused_before_redaction": []
   },
   "test/cli_test.rb": {
     "CLITest#test_vibe_launch_rejects_ambiguous_or_missing_authorization": [],

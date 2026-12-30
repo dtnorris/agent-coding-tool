@@ -375,6 +375,7 @@ module AgentCodingTool
     # delivery; writer interruption retains its existing refusal. Tool failures
     # return unknown and never authorize removal.
     def check(report, inventory)
+      return RetryLiveness.new.check(report, inventory) if report["worker"] == "vibe"
       terminal = report["status"] == "exited" ||
         (report["writable_repositories"] == [] && report["status"] == "interrupted")
       return :unknown unless terminal && report["ended_at"] && report["child_pid"].is_a?(Integer)

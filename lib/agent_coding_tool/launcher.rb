@@ -39,7 +39,11 @@ module AgentCodingTool
 
     # Launches one foreground worker under the shared reservation through start.
     # Returns worker status; unsafe state/paths and preflight failures raise Error.
-    def launch(id, model: nil, reasoning: nil, allow_write_collision: false)
+    def launch(id, model: nil, reasoning: nil, allow_write_collision: false, vibe_worker: nil)
+      @vibe_worker = vibe_worker
+      if @vibe_worker && (model || reasoning || allow_write_collision)
+        raise InvalidTask, "launch Vibe: Codex overrides and overlap are unavailable"
+      end
       raise InvalidTask, "launch: unsafe task ID" unless id&.match?(/\A[A-Za-z0-9][A-Za-z0-9_-]*\z/)
       @manual_conflicts = []
       safe_root!
@@ -65,6 +69,7 @@ module AgentCodingTool
       bases = task.fetch("repositories").filter_map { |name, spec|
         state.fetch("snapshot").fetch(name) if spec.fetch("access") == "write" }
       @report = JSON.parse(File.binread(File.join(run_dir, "handoff.json")))
+      raise InvalidState, "delivery: Vibe candidates require separate operator review; managed delivery unavailable" if @report["worker"] == "vibe"
       if @report.dig("collision_authorization", "unverified_manual_conflicts") ||
          state.dig("write_collision_override", "launch", "unverified_manual_conflicts")
         raise InvalidState, "delivery: unverified manual overlap at launch; managed delivery disabled for this attempt; preserve the patch for separate operator review"
@@ -149,7 +154,11 @@ module AgentCodingTool
       prior_runs!(id, state)
       external_activity.assert_clear!(id)
       repository_read_only = task.fetch("repositories").values.all? { |spec| spec.fetch("access") == "read_only" }
-      preflight_codex!(model, reasoning, repository_read_only: repository_read_only)
+      if @vibe_worker
+        raise InvalidState, "launch Vibe: requires at least one writable repository" if repository_read_only
+      else
+        preflight_codex!(model, reasoning, repository_read_only: repository_read_only)
+      end
       raise InvalidState, "#{id}: already in flight; operator judgment required" if state["started_at"]
       raise InvalidState, "#{id}: recorded outcome; explicit prepare --retry required" if state["result"]
       if state["snapshot"]
@@ -168,6 +177,9 @@ module AgentCodingTool
       verified_conflicts = reject_unknown_reservations!(id, bases,
         allow_manual_overlap: allow_write_collision, launch_admission: true)
       manual_conflicts = @manual_conflicts
+      if @vibe_worker && (verified_conflicts.any? || manual_conflicts.any?)
+        raise InvalidState, "launch Vibe: overlapping write reservation; operator review required"
+      end
       config = Config.load(File.join(@data_root, "config.yml"))
       root = WorktreeManager.canonical_system_path(config.worktree_root)
       [@source_root, @data_root, @run_root].map { |path| WorktreeManager.canonical_system_path(path) }.each do |protected|
@@ -214,6 +226,13 @@ module AgentCodingTool
                          "worker_milestone" => CheckpointPolicy.required?(task) ? "focused checks and canonical candidate; host registration pending" : "authorized exempt task report; no implementation checkpoint",
                          "first_transfer" => { "owner" => "operator", "action" => "review evidence and perform remaining authorized host checks" } }
       }
+      if @vibe_worker
+        @report.merge!("worker" => "vibe", "vibe_policy_sha256" => @vibe_worker.policy_digest,
+                       "jsonl_path" => File.join(run_dir, "stdout.json"))
+        %w[codex codex_executable_sha256 exec_help_sha256 reasoning].each { |key| @report.delete(key) }
+        @report["model"] = NativeVibeWorker::MODEL.fetch("name")
+        @report["readiness"]["worker_milestone"] = "restricted candidate patches; host tests and checkpoint pending"
+      end
       save_report
       begin
         raise InvalidState, "launch: task/preparation changed before creation" unless
@@ -227,8 +246,8 @@ module AgentCodingTool
         @report["workspaces"] = workspaces
         save_report
         names.each { |name| verify_checkout!(workspaces.fetch(name), state.fetch("snapshot").fetch(name)) }
-        if repository_read_only
-          inventory.fetch("entries").each do |entry|
+        if repository_read_only || @vibe_worker
+          inventory.fetch("entries").select { |entry| entry.fetch("access") == "read_only" }.each do |entry|
             verify_checkout!(entry.fetch("path"), state.fetch("snapshot").fetch(entry.fetch("name")), writable: false)
           end
         end
@@ -254,7 +273,17 @@ module AgentCodingTool
           @report["scratch_path"] = workspace
           save_report
         end
-        sandbox_probe!(inventory, workspace, run_dir)
+        if @vibe_worker
+          command = @vibe_worker.prepare!(report: @report, prompt: prompt, fixture: @report.fetch("fixture").fetch("path"),
+                                          on_spawn: method(:vibe_worker_started!))
+          @report["vibe_restriction"] = "approved file tools; disposable ordinary files; not adversarial sandbox containment"
+          @report["vibe_workspace"] = File.join(@vibe_worker.evidence_dir, "workspace")
+          @report["vibe_authorization_sha256"] = @vibe_worker.authorization_digest
+          @report["argv"] = command
+          File.binwrite(@report.fetch("stdin_path"), File.binread(File.join(@vibe_worker.evidence_dir, "prompt.txt")))
+        else
+          sandbox_probe!(inventory, workspace, run_dir)
+        end
         heads = checked_status!(id)
         changed_write!(task, state, heads)
         current_conflicts = reject_unknown_reservations!(id, bases,
@@ -265,9 +294,11 @@ module AgentCodingTool
         verified_conflicts = current_conflicts
         @report["launch_checked_at"] = Time.now.utc.iso8601
         @report["launch_heads"] = heads
-        envelope = execution_envelope(workspaces, @report.fetch("launch_heads"))
-        File.binwrite(@report.fetch("stdin_path"), prompt + envelope)
-        command = codex_command(workspace, model, reasoning, extra_roots: workspaces.values.drop(1))
+        unless @vibe_worker
+          envelope = execution_envelope(workspaces, @report.fetch("launch_heads"))
+          File.binwrite(@report.fetch("stdin_path"), prompt + envelope)
+          command = codex_command(workspace, model, reasoning, extra_roots: workspaces.values.drop(1))
+        end
         @report["argv"] = command
         if @collisions.any? || manual_conflicts.any?
           @report["collision_authorization"] = {
@@ -305,8 +336,8 @@ module AgentCodingTool
         if @report["collision_authorization"] && manual_conflicts.empty?
           @err.puts "PARALLEL DEVELOPMENT: verified ACT-managed overlap at launch (#{@report['collision_authorization']['admission_basis']}); integration and publication remain separate."
         end
-        result = execute(command, lock)
-        if !repository_read_only && result == 0 && @report["status"] == "exited"
+        result = @vibe_worker ? execute_vibe(run_dir, manager) : execute(command, lock)
+        if !@vibe_worker && !repository_read_only && result == 0 && @report["status"] == "exited"
           delivery = DeliveryManager.new(data_root: @data_root, coordinator: @coordinator, transport: @transport)
           if manual_conflicts.any?
             @err.puts "DELIVERY DEFERRED: unverified manual overlap; managed delivery disabled for this attempt; preserve candidate for operator review"
@@ -326,6 +357,15 @@ module AgentCodingTool
         end
         result
       rescue StandardError => e
+        if @vibe_worker && @report["status"] == "preflight" && @vibe_worker.evidence_dir
+          begin
+            path = @vibe_worker.retain!(run_dir)
+            @report["vibe_evidence_path"] = path
+            @report["artifacts"] = [{ "path" => path, "sha256" => Digest::SHA256.file(path).hexdigest, "bytes" => File.size(path) }]
+          rescue StandardError
+            @report["vibe_retention"] = "incomplete; fixture retained for operator judgment"
+          end
+        end
         @report["status"] = @report["status"] == "preflight" ? "preflight_failed" : "judgment_required"
         @report["error"] = "#{e.class}: #{e.message}"
         save_report
@@ -607,6 +647,7 @@ module AgentCodingTool
     # requires matching shared baselines. This never asserts merge compatibility.
     def verify_conflicting_worker!(task, state, report, names, bases, launch_admission: false)
       other_id = task.fetch("id")
+      raise InvalidState, "launch: #{other_id} is a restricted Vibe attempt; overlapping launch/delivery requires operator recovery" if report["worker"] == "vibe"
       path = report.fetch("_report_path")
       run_dir = File.dirname(path)
       record_path = File.join(run_dir, "worktrees.json")
@@ -1052,6 +1093,111 @@ module AgentCodingTool
       File.rename(temporary, @report_path)
     end
 
+    # Records host-side exit freshness without changing the prepared baseline.
+    # An unavailable remote observation is not a worker success or failure.
+    def record_exit_freshness
+      begin
+        @report["exit_heads"] = @coordinator.launch_heads(@report.fetch("task_id"))
+        @report["exit_checked_at"] = Time.now.utc.iso8601
+        changed = @report.fetch("preparation").keys.select do |name|
+          @report.fetch("preparation").fetch(name).fetch("pushed_sha") != @report.fetch("exit_heads").fetch(name).fetch("pushed_sha")
+        end
+        @report["exit_changed_repositories"] = changed
+        @report["writable_freshness"] = (changed & @report.fetch("writable_repositories")).empty? ? "fresh_at_exit" : "stale"
+        @err.puts "STALE INPUT: writable pushed head moved during execution; review exit provenance" if @report["writable_freshness"] == "stale"
+      rescue Error => e
+        @report["exit_freshness_error"] = e.message
+        @report["writable_freshness"] = "unavailable"
+        @err.puts "ERROR: host exit freshness unavailable: #{e.message}"
+      end
+    end
+
+    # Called only after the qualified runner spawns the single paid worker.
+    # Vibe deliberately retains the ACT reservation lock for its bounded run.
+    def vibe_worker_started!(pid)
+      now = Time.now.utc.iso8601(6)
+      @report.merge!("status" => "running", "child_pid" => pid, "child_started_at" => now,
+                     "heartbeat_at" => now, "heartbeat_child_pid" => pid)
+      save_report
+    end
+
+    # Runs the exact qualified Vibe adapter under the already-held ACT lock.
+    # Returns adapter status, retaining process/export truth and candidate bytes;
+    # no automatic checkpoint registration, delivery, or lifecycle outcome.
+    def execute_vibe(run_dir, manager)
+      old_traps = {}
+      %w[TERM HUP].each { |signal| old_traps[signal] = Signal.trap(signal) { raise Interrupt } }
+      code = @vibe_worker.run
+      result_path = File.join(@vibe_worker.evidence_dir, "result.json")
+      verify_fixture!(@report.fetch("worktrees"))
+      unless File.file?(result_path) && !File.symlink?(result_path) && File.realpath(result_path) == result_path
+        raise InvalidState, "launch Vibe: missing/unsafe result evidence"
+      end
+      result = JSON.parse(File.binread(result_path))
+      @report["vibe_result"] = result.slice("status", "exit_code", "inference_attempts", "process", "export", "errors")
+      @report["session_id"] = result.dig("export", "session_id")
+      if (pid = @report["child_pid"])
+        unless result.dig("process", "pid") == pid
+          raise InvalidState, "launch Vibe: process ownership evidence is incomplete"
+        end
+        begin
+          Process.kill(0, -pid)
+          raise InvalidState, "launch Vibe: original worker group still present"
+        rescue Errno::ESRCH
+          @report["original_process_group_absent"] = true
+        end
+        @report["ended_at"] = Time.now.utc.iso8601(6)
+        @report["heartbeat_at"] = @report["ended_at"]
+      end
+      { "run.stdout" => "jsonl_path", "run.stderr" => "stderr_path", "final-response.txt" => "final_path" }.each do |from, key|
+        source = File.join(@vibe_worker.evidence_dir, from)
+        File.binwrite(@report.fetch(key), File.binread(source)) if File.file?(source) && !File.symlink?(source)
+      end
+      @report["final_valid"] = false
+      @report["vibe_candidates"] = {}
+      if code == 0
+        raise InvalidState, "launch Vibe: no owned worker process" unless pid
+        begin
+          raise InvalidState, "launch Vibe: worktree ownership changed" unless manager.inspect! == @report.fetch("worktrees")
+          @report["vibe_candidates"] = @vibe_worker.candidates!(run_dir)
+          @report["final_valid"] = true
+          @report["worker_evidence"] = { "status" => "review_required", "host_tests" => "NOT RUN",
+                                        "checkpoint" => "NOT RUN", "publication" => "NOT RUN" }
+        rescue InvalidState => error
+          @report["vibe_candidate_error"] = error.message
+          code = 2
+          @err.puts "Vibe candidate refused; retained evidence requires review."
+        end
+      end
+      @report["vibe_evidence_path"] = @vibe_worker.retain!(run_dir)
+      paths = %w[prompt_path stdin_path jsonl_path stderr_path final_path vibe_evidence_path].filter_map { |key| @report[key] }
+      paths.concat(@report.fetch("vibe_candidates").values.map { |candidate| candidate.fetch("path") })
+      @report["artifacts"] = paths.select { |path| File.file?(path) }.map do |path|
+        { "path" => path, "sha256" => Digest::SHA256.file(path).hexdigest, "bytes" => File.size(path) }
+      end
+      @report["exit_status"] = code
+      @report["status"] = if !pid
+                            "child_start_failed"
+                          elsif code == 130
+                            "interrupted"
+                          elsif code == 0
+                            "exited"
+                          else
+                            "invalid_final"
+                          end
+      record_exit_freshness
+      save_report
+      if code == 0
+        @report.fetch("vibe_candidates").each do |name, candidate|
+          @out.puts "Vibe candidate #{name}: #{candidate.fetch('path')} SHA-256 #{candidate.fetch('sha256')}; apply check PASS; host tests NOT RUN"
+        end
+        @out.puts "Vibe handoff retained. Review candidate or blocked-task report; checkpoint, testing and publication remain operator-owned."
+      end
+      code
+    ensure
+      old_traps.each { |signal, old| Signal.trap(signal, old) }
+    end
+
     def execute(command, lock)
       input_r, input_w = IO.pipe
       stdout_r, stdout_w = IO.pipe
@@ -1134,20 +1280,7 @@ module AgentCodingTool
           path = @report.fetch(key)
           { "path" => path, "sha256" => Digest::SHA256.file(path).hexdigest, "bytes" => File.size(path) } if File.file?(path)
         end
-        begin
-          @report["exit_heads"] = @coordinator.launch_heads(@report.fetch("task_id"))
-          @report["exit_checked_at"] = Time.now.utc.iso8601
-          changed = @report.fetch("preparation").keys.select do |name|
-            @report.fetch("preparation").fetch(name).fetch("pushed_sha") != @report.fetch("exit_heads").fetch(name).fetch("pushed_sha")
-          end
-          @report["exit_changed_repositories"] = changed
-          @report["writable_freshness"] = (changed & @report.fetch("writable_repositories")).empty? ? "fresh_at_exit" : "stale"
-          @err.puts "STALE INPUT: writable pushed head moved during execution; review exit provenance" if @report["writable_freshness"] == "stale"
-        rescue Error => e
-          @report["exit_freshness_error"] = e.message
-          @report["writable_freshness"] = "unavailable"
-          @err.puts "ERROR: host exit freshness unavailable: #{e.message}"
-        end
+        record_exit_freshness
         save_report
         register_worker_evidence
         save_report

@@ -16,6 +16,27 @@ class CLITest < Minitest::Test
     def winsize = [24, @width]
   end
 
+  # Ambiguous worker selection/obsolete per-task flags are refused before any coordinator
+  # construction, Git access, process, or lifecycle mutation.
+  def test_vibe_launch_rejects_ambiguous_or_missing_authorization
+    with_workspace do |dir|
+      [
+        %w[launch T --codex --vibe],
+        %w[launch T --vibe extra],
+        %w[launch T --vibe --authorization missing.json],
+        %w[launch T --vibe --model other],
+        %w[launch T --vibe --allow-write-collision]
+      ].each do |argv|
+        err = StringIO.new
+        cli = AgentCodingTool::CLI.new(root: dir, data_root: dir, out: StringIO.new, err: err)
+        assert_equal 2, cli.run(argv)
+        assert_match(/usage:|invalid option/, err.string)
+        refute File.exist?("#{dir}-runs")
+        assert_empty Dir.glob(File.join(dir, "state", "*.yml"))
+      end
+    end
+  end
+
   def test_prepare_prints_worker_recommendation_once_after_complete_prompt_and_keeps_prompt_file_clean
     with_workspace do |dir|
       write_task(dir, id: "T1", worker_recommendation: {

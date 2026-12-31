@@ -41,8 +41,8 @@ module AgentCodingTool
     # Returns worker status; unsafe state/paths and preflight failures raise Error.
     def launch(id, model: nil, reasoning: nil, allow_write_collision: false, vibe_worker: nil)
       @vibe_worker = vibe_worker
-      if @vibe_worker && (model || reasoning || allow_write_collision)
-        raise InvalidTask, "launch Vibe: Codex overrides and overlap are unavailable"
+      if @vibe_worker && (model || reasoning)
+        raise InvalidTask, "launch Vibe: Codex overrides are unavailable"
       end
       raise InvalidTask, "launch: unsafe task ID" unless id&.match?(/\A[A-Za-z0-9][A-Za-z0-9_-]*\z/)
       @manual_conflicts = []
@@ -177,8 +177,9 @@ module AgentCodingTool
       verified_conflicts = reject_unknown_reservations!(id, bases,
         allow_manual_overlap: allow_write_collision, launch_admission: true)
       manual_conflicts = @manual_conflicts
-      if @vibe_worker && (verified_conflicts.any? || manual_conflicts.any?)
-        raise InvalidState, "launch Vibe: overlapping write reservation; operator review required"
+      # Vibe never admits overlap implicitly, even with verified managed siblings.
+      if @vibe_worker && !allow_write_collision && verified_conflicts.any?
+        raise WriteCollision.new(id, @collisions)
       end
       config = Config.load(File.join(@data_root, "config.yml"))
       root = WorktreeManager.canonical_system_path(config.worktree_root)
@@ -310,7 +311,9 @@ module AgentCodingTool
           }
           if manual_conflicts.any?
             @report["collision_authorization"]["unverified_manual_conflicts"] = manual_conflicts
-            @err.puts "PARALLEL DEVELOPMENT: operator authorized; new worker isolation verified by worktree/sandbox checks; external worker isolation and activity are unverified; managed delivery disabled."
+            boundary = @vibe_worker ? "new worker uses restricted file tools and verified disposable worktrees" :
+              "new worker isolation verified by worktree/sandbox checks"
+            @err.puts "PARALLEL DEVELOPMENT: operator authorized; #{boundary}; external worker isolation and activity are unverified; managed delivery disabled."
           end
         end
         AttemptRecovery.new(data_root: @data_root, transport: @transport).retry_ready!(id, current_run: run_dir) if attempt > 1

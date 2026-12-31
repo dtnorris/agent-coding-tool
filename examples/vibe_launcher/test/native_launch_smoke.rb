@@ -35,7 +35,7 @@ class NativeVibeLaunchTest < Minitest::Test
 
   # Builds three disjoint synthetic repositories and prepared ACTD state.
   # Only the actual pinned coding skill is read from the operator's checkout.
-  def fixture
+  def fixture(manual_overlap: false)
     Dir.mktmpdir("act-vibe-native-") do |temp|
       @old_home = ENV["HOME"]
       @root = File.realpath(temp)
@@ -74,6 +74,14 @@ class NativeVibeLaunchTest < Minitest::Test
         "id" => "T", "title" => "Synthetic native Vibe task", "repositories" => repositories,
         "depends_on" => [], "goal" => "Change the two writer files.", "constraints" => ["No host writes by worker."],
         "acceptance" => ["Host review only."]))
+      if manual_overlap
+        sibling = YAML.safe_load_file(File.join(@data, "tasks", "T.yml")).merge("id" => "OTHER")
+        File.write(File.join(@data, "tasks", "OTHER.yml"), YAML.dump(sibling))
+        %w[prepare start].each do |operation|
+          code, _out, err = cli(operation, "OTHER")
+          assert_equal 0, code, err
+        end
+      end
       code, _out, err = cli("prepare", "T")
       assert_equal 0, code, err
       @state = YAML.safe_load_file(File.join(@data, "state", "T.yml"))
@@ -265,6 +273,38 @@ class NativeVibeLaunchTest < Minitest::Test
       assert_includes err, "managed delivery unavailable"
       code, _out, _err = cli(*command)
       assert_equal 2, code
+    end
+  end
+
+  # Full offline public-entry proof of explicit overlap, including the real
+  # restricted adapter and candidate export against independent synthetic Git.
+  def test_public_entry_explicit_manual_overlap
+    fixture(manual_overlap: true) do
+      command = configure_policy
+      sibling_path = File.join(@data, "state", "OTHER.yml")
+      sibling = File.binread(sibling_path)
+      target_path = File.join(@data, "state", "T.yml")
+      prepared = File.binread(target_path)
+      code, _out, err = cli(*command)
+      assert_equal 2, code, err
+      assert_includes err, "act launch T --vibe --allow-write-collision"
+      assert_equal prepared, File.binread(target_path)
+      assert_empty Dir.glob("#{@data}-runs/T/*/handoff.json")
+
+      code, out, err = cli(*command, "--allow-write-collision")
+      assert_equal 0, code, "#{out}\n#{err}"
+      saved = handoff
+      assert_equal 1, saved.dig("vibe_result", "inference_attempts")
+      assert_equal %w[alpha beta], saved.fetch("vibe_candidates").keys.sort
+      authorization = saved.fetch("collision_authorization")
+      assert_equal "explicit_permission", authorization.fetch("admission_basis")
+      assert_equal ["OTHER"], authorization.fetch("unverified_manual_conflicts").map { |row| row.fetch("task_id") }
+      assert_equal authorization, YAML.safe_load_file(target_path).dig("write_collision_override", "launch")
+      assert_equal sibling, File.binread(sibling_path)
+      @parents.each_value { |path| assert_equal "", git(path, "status", "--porcelain") }
+      code, _out, err = cli("deliver", "T")
+      assert_equal 2, code
+      assert_includes err, "managed delivery unavailable"
     end
   end
 

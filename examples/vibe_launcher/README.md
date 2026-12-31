@@ -298,13 +298,24 @@ No checkout, branch, commit, push, publication, or probe execution is implied.
 The native entry point uses the existing ACT admission, preparation, reservation,
 worktree ownership and recovery checks, and the Vibe 3.2.9 prototype's exact argv,
 isolated environment, bounded runner and strict export/final-response validators.
-The `--codex` path keeps its existing behavior. Native Vibe is intentionally
-non-overlapping and does not use Codex sandbox evidence or managed delivery.
+The `--codex` path keeps its existing behavior. Native Vibe refuses write
+overlap by default and does not use Codex sandbox evidence or managed delivery.
+After reviewing the competing reservations, the operator may explicitly pass
+`--allow-write-collision` to admit a verified managed sibling or a manual
+in-flight reservation under the existing ACT collision checks. The override
+is recorded for that attempt in the handoff and lifecycle state; it cannot
+override external activity conflicts, uncertain managed evidence, or an
+existing restricted Vibe sibling reservation. Older manual worker isolation
+and activity remain unverified. The flag grants no integration or publication
+authority.
 It is a restricted file-tool workflow, not adversarial sandbox containment.
 The B1 model-visible tool catalog and escaped-descendant limitations remain;
 absence of the original process group is only a bounded observation.
 
-    act launch TASK --vibe
+    act launch TASK --vibe [--allow-write-collision]
+
+The collision flag is host-side only; it does not change the approved Vibe argv,
+source scopes, policy, spend controls or worker capabilities.
 
 The operator configures a standing policy once in the existing private
 `~/.vibe/.env` (operator-owned regular file, mode 0600, canonical path).

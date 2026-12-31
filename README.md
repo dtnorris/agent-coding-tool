@@ -1429,6 +1429,10 @@ or unresolved managed evidence still refuses; it is never imported as manual
 work. Manual candidate reservations do not gain this exception. New worktrees
 nested inside any existing Git checkout refuse. This does not change the
 manual `start` collision contract or authorize automatic integration/publication.
+Native Vibe also accepts explicit `--allow-write-collision`, but refuses
+overlap by default and never enables managed delivery. See the
+[native Vibe contract](examples/vibe_launcher/README.md#native-act-restricted-vibe-dispatch)
+for its additional restrictions.
 
 An exited managed sibling may preserve committed candidate work on its original
 attempt branch without a delivery contract. Launch verifies that each advanced

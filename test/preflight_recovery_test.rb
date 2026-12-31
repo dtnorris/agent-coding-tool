@@ -3,6 +3,7 @@
 require_relative "test_helper"
 require_relative "launcher_support"
 require_relative "recovery_observations"
+require_relative "../lib/agent_coding_tool/native_vibe_worker"
 require "stringio"
 
 # Native pre-worker abandonment, with real evidence, ownership and removal;
@@ -115,6 +116,92 @@ class PreflightRecoveryTest < Minitest::Test
       failed_attempt
       assert_equal 2, Dir.glob("#{@data}-runs/T/*/handoff.json").length
       assert recovery.abandon("T").fetch("abandoned")
+    end
+  end
+
+  # Uses the real launcher, retention, abandonment and retry code with modeled
+  # Git/liveness and a failed Vibe scope-selection boundary. No model or child
+  # runs. The exact old evidence must stay intact after all checks and retry.
+  def test_vibe_preflight_retained_manifest_allows_retry_only_when_verified
+    fixture(git: true) do
+      worker = AgentCodingTool::NativeVibeWorker.allocate
+      worker.instance_variable_set(:@policy_digest, "a" * 64)
+      worker.define_singleton_method(:prepare!) do |report:, prompt:, fixture:, on_spawn:|
+        @requested_evidence_dir = File.join(fixture, "vibe")
+        prepare_evidence_dir
+        raise AgentCodingTool::InvalidState, "synthetic Vibe scope refusal"
+      end
+      worker.define_singleton_method(:run) { raise "unexpected worker execution" }
+      error = assert_raises(AgentCodingTool::InvalidState) { launcher.launch("T", vibe_worker: worker) }
+      assert_includes error.message, "synthetic Vibe scope refusal"
+      result = recovery.abandon("T")
+      assert result.fetch("abandoned")
+      report_path = result.fetch("report_path")
+      report_bytes = File.binread(report_path)
+      report = JSON.parse(report_bytes)
+      assert_equal "preflight_abandoned", report.fetch("status")
+      assert_nil report["child_pid"]
+      assert_nil report["argv"]
+      manifest_path = report.fetch("vibe_evidence_path")
+      manifest_bytes = File.binread(manifest_path)
+      assert_equal [{ "path" => manifest_path, "sha256" => Digest::SHA256.hexdigest(manifest_bytes),
+                      "bytes" => manifest_bytes.bytesize }], report.fetch("artifacts")
+      assert_equal({}, JSON.parse(manifest_bytes).fetch("files"))
+      inventory_bytes = File.binread(result.fetch("record_path"))
+      assert_equal ["removed"], JSON.parse(inventory_bytes).fetch("entries").map { |entry| entry.fetch("state") }.uniq
+      state = @store.load("T")
+      assert_equal "failed", state.dig("result", "outcome")
+      refute state["started_at"]
+
+      history = AgentCodingTool::AttemptRecovery.new(data_root: @data)
+      [
+        { "artifacts" => [] },
+        { "artifacts" => report.fetch("artifacts") * 2 },
+        { "vibe_evidence_path" => nil },
+        { "vibe_retention" => "incomplete" },
+        { "worker" => "codex" },
+        { "child_pid" => 12345 },
+        { "vibe_result" => {} }
+      ].each do |change|
+        File.binwrite(report_path, JSON.generate(report.merge(change)))
+        error = assert_raises(AgentCodingTool::InvalidState) { history.retry_ready!("T") }
+        assert_includes error.message, "unverified pre-worker evidence"
+        assert_equal state, @store.load("T")
+      end
+      File.binwrite(report_path, report_bytes)
+      # Changing even harmless manifest bytes invalidates the original hash.
+      File.binwrite(manifest_path, manifest_bytes + "\n")
+      error = assert_raises(AgentCodingTool::InvalidState) { history.retry_ready!("T") }
+      assert_includes error.message, "artifact checksum/length mismatch"
+      File.binwrite(manifest_path, manifest_bytes)
+
+      # A changed fixture inventory cannot be accepted, even with the old hash.
+      root = JSON.parse(manifest_bytes).fetch("root")
+      unexpected = File.join(root, "result.json")
+      File.binwrite(unexpected, "{}")
+      error = assert_raises(AgentCodingTool::InvalidState) { history.retry_ready!("T") }
+      assert_includes error.message, "Vibe retained evidence changed"
+      # Even a matching re-inventory of a worker result is not preflight evidence.
+      manifest = JSON.parse(manifest_bytes)
+      manifest["files"] = AgentCodingTool::NativeVibeWorker.evidence_files(root)
+      changed = JSON.generate(manifest)
+      File.binwrite(manifest_path, changed)
+      File.binwrite(report_path, JSON.generate(report.merge("artifacts" => [
+        { "path" => manifest_path, "sha256" => Digest::SHA256.hexdigest(changed), "bytes" => changed.bytesize }
+      ])))
+      error = assert_raises(AgentCodingTool::InvalidState) { history.retry_ready!("T") }
+      assert_includes error.message, "contains worker execution evidence"
+      File.unlink(unexpected)
+      File.binwrite(manifest_path, manifest_bytes)
+      File.binwrite(report_path, report_bytes)
+
+      Time.stub(:now, Time.now + 2) { @coordinator.prepare("T", retry_result: true) }
+      refute @store.load("T")["result"]
+      refute @store.load("T")["started_at"]
+      assert_equal report_bytes, File.binread(report_path)
+      assert_equal manifest_bytes, File.binread(manifest_path)
+      assert_equal inventory_bytes, File.binread(result.fetch("record_path"))
+      assert_equal [result.fetch("run_dir")], Dir.glob("#{@data}-runs/T/*")
     end
   end
 

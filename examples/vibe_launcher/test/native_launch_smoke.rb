@@ -349,13 +349,26 @@ class NativeVibeLaunchTest < Minitest::Test
     end
   end
 
-  # A configured remote override may not disagree with the prepared task.
+  # A wrong remote refuses before reservation. Retain the actual preflight
+  # manifest, remove only owned clean worktrees, and allow a fresh preparation.
+  # The CLI runs in this test's host PID, so only abandonment liveness is modeled.
   def test_wrong_repository_override_refuses_before_reservation
     fixture do
-      code, _out, _err = cli(*configure_policy(bad_remote: true))
+      code, _out, err = cli(*configure_policy(bad_remote: true))
       assert_equal 2, code
+      assert_includes err, "Vibe policy repository remote mismatch"
       refute handoff["child_pid"]
       refute YAML.safe_load_file(File.join(@data, "state", "T.yml"))["started_at"]
+      manifest = handoff.fetch("vibe_evidence_path")
+      bytes = File.binread(manifest)
+      recovery = AgentCodingTool::PreflightRecovery.new(data_root: @data, liveness: ->(*) { true })
+      assert recovery.abandon("T").fetch("abandoned")
+      assert_equal "preflight_abandoned", handoff.fetch("status")
+      assert_equal "failed", YAML.safe_load_file(File.join(@data, "state", "T.yml")).dig("result", "outcome")
+      code, _out, err = cli("prepare", "T", "--retry")
+      assert_equal 0, code, err
+      refute YAML.safe_load_file(File.join(@data, "state", "T.yml"))["result"]
+      assert_equal bytes, File.binread(manifest)
     end
   end
 

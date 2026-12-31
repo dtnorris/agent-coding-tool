@@ -241,6 +241,16 @@ module AgentCodingTool
       unless manifest == { "root" => root, "files" => evidence_files(root) }
         raise InvalidState, "history: Vibe retained evidence changed"
       end
+      # Preflight may write input snapshots and version/help captures, but it
+      # never runs the worker, creates an export or finalizes worker evidence.
+      if report["status"] == "preflight_abandoned"
+        export = File.join(root, "export")
+        execution_files = %w[run.stdout run.stderr result.json source-after.json workspace-after.json]
+        if File.exist?(export) || File.symlink?(export) ||
+           manifest.fetch("files").keys.any? { |name| execution_files.include?(name) || name.start_with?("candidate-") }
+          raise InvalidState, "history: abandoned Vibe preflight contains worker execution evidence"
+        end
+      end
       if report["vibe_authorization_sha256"] || report["child_pid"]
         hash = manifest.dig("files", "authorization.json", "sha256")
         unless hash && hash == report["vibe_authorization_sha256"]

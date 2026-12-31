@@ -258,7 +258,8 @@ module AgentCodingTool
                  report["worktrees"].is_a?(Hash) && report["invocation_id"].is_a?(String) && !report["invocation_id"].empty? &&
                  report["host_pid"].is_a?(Integer) && report["host_pid"].positive? &&
                  report["error"].is_a?(String) && !report["error"].empty? &&
-                 %w[argv child_pid child_started_at started_at session_id ended_at execution_state artifacts exit_status final_valid heartbeat_at heartbeat_child_pid].all? { |key| report[key].nil? } &&
+                 %w[argv child_pid child_started_at started_at session_id ended_at execution_state exit_status final_valid heartbeat_at heartbeat_child_pid].all? { |key| report[key].nil? } &&
+                 abandoned_preflight_artifacts?(report, directory) &&
                  inventory.fetch("entries").all? { |entry| entry["state"] == "removed" }
             raise InvalidState, "history: abandoned preflight has unverified pre-worker evidence"
           end
@@ -376,6 +377,31 @@ module AgentCodingTool
       foreign = WorktreeManager.foreign_task_paths(root: @config.worktree_root, task_id: id,
                                                    paths: entries.map { |entry| entry.fetch("path") } + retired)
       raise InvalidState, "close-attempt: foreign task path entries" unless foreign.empty?
+    end
+
+    # Failed Vibe preflight may retain exactly its own evidence manifest before
+    # any worker starts. Other artifacts and incomplete or contradictory Vibe
+    # evidence still refuse. verify_artifacts! independently checks the manifest,
+    # retained fixture and artifact checksum before the history row is trusted.
+    def abandoned_preflight_artifacts?(report, directory)
+      path = File.join(directory, "vibe-evidence.json")
+      if report["worker"] == "vibe"
+        return false unless %w[vibe_retention vibe_authorization_sha256 vibe_result vibe_candidates].all? { |key| report[key].nil? }
+
+        if report["vibe_evidence_path"]
+          artifacts = report["artifacts"]
+          return report["vibe_evidence_path"] == path && artifacts.is_a?(Array) &&
+                 artifacts.length == 1 && artifacts.first.is_a?(Hash) &&
+                 artifacts.first.keys.sort == %w[bytes path sha256] && artifacts.first["path"] == path
+        end
+        # Early failures before the Vibe fixture is created have no manifest.
+        if report["fixture"]
+          root = File.join(report.fetch("fixture").fetch("path"), "vibe")
+          return false if File.exist?(root) || File.symlink?(root)
+        end
+      end
+      report["artifacts"].nil? && report["vibe_evidence_path"].nil? &&
+        !File.exist?(path) && !File.symlink?(path)
     end
 
     # Verifies recorded log/prompt hashes and canonical attempt-local locations.

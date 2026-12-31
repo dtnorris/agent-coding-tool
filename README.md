@@ -1770,7 +1770,11 @@ branches. Interrupted removal can be repeated; the attempt is marked
 `preflight_abandoned` and the task receives a failed outcome. Then
 `act prepare TASK --retry` creates a fresh preparation. Active, uncertain,
 changed, dirty, foreign and worker-started attempts cannot use this path.
-Partial worktree creation remains for operator judgment.
+For an abandoned Vibe preflight, a retained pre-worker evidence manifest is
+permitted only when its exact artifact hash, fixture identity and retained file
+inventory verify and no worker execution evidence is present. No existing
+attempt evidence is erased or rewritten on retry. Partial worktree creation
+remains for operator judgment.
 
 Mac-local acceptance is separate from the offline fake CLI tests. Verify
 `codex --version` reports 0.162.1 and `codex sandbox --help` displays the flat

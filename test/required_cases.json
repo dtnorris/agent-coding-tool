@@ -304,6 +304,7 @@
       "PreflightRecoveryTest#test_explicit_abandonment_removes_only_clean_owned_worktrees_and_preserves_evidence",
       "PreflightRecoveryTest#test_recovery_resumes_after_one_native_removal_without_erasing_evidence",
       "PreflightRecoveryTest#test_second_failed_preflight_can_be_abandoned_after_fresh_preparation",
+      "PreflightRecoveryTest#test_vibe_preflight_retained_manifest_allows_retry_only_when_verified",
       "PreflightRecoveryTest#test_dirty_foreign_changed_active_and_worker_started_attempts_refuse_removal"
     ],
     "test/prompt_renderer_test.rb": [
@@ -845,6 +846,7 @@
       "PreflightRecoveryTest#test_explicit_abandonment_removes_only_clean_owned_worktrees_and_preserves_evidence",
       "PreflightRecoveryTest#test_recovery_resumes_after_one_native_removal_without_erasing_evidence",
       "PreflightRecoveryTest#test_second_failed_preflight_can_be_abandoned_after_fresh_preparation",
+      "PreflightRecoveryTest#test_vibe_preflight_retained_manifest_allows_retry_only_when_verified",
       "PreflightRecoveryTest#test_dirty_foreign_changed_active_and_worker_started_attempts_refuse_removal"
     ],
     "test/retry_liveness_test.rb": [

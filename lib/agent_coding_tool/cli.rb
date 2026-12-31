@@ -680,7 +680,7 @@ module AgentCodingTool
       parser = OptionParser.new do |opts|
         opts.on("--codex", "launch one local ChatGPT Codex worker") { options[:codex] = true }
         opts.on("--vibe", "launch one restricted headless Vibe worker") { options[:vibe] = true }
-        opts.on("--allow-write-collision", "permit unverified manual overlap; verified managed overlap is automatic") { options[:allow_write_collision] = true }
+        opts.on("--allow-write-collision", "permit reviewed write overlap; verified managed overlap is automatic for Codex") { options[:allow_write_collision] = true }
         opts.on("--model MODEL", "explicit Codex model override; recommendation is advisory") { |value| options[:model] = value }
         opts.on("--reasoning LEVEL", "explicit minimal/low/medium/high/xhigh reasoning") { |value| options[:reasoning] = value }
       end
@@ -688,13 +688,13 @@ module AgentCodingTool
       codex = options.delete(:codex)
       vibe = options.delete(:vibe)
       if vibe
-        unless !codex && argv.length == 1 && !@native_pilot && options.empty?
-          raise Error, "usage: act launch TASK --vibe (uses the private Vibe policy; no Codex/overlap options)"
+        unless !codex && argv.length == 1 && !@native_pilot && (options.keys - [:allow_write_collision]).empty?
+          raise Error, "usage: act launch TASK --vibe [--allow-write-collision] (uses the private Vibe policy; no Codex options)"
         end
         require_relative "native_vibe_worker"
         worker = NativeVibeWorker.new(out: @out, err: @err)
         return Launcher.new(coordinator: coordinator, data_root: @data_root, source_root: @root,
-                            out: @out, err: @err, transport: @transport).launch(argv.first, vibe_worker: worker)
+                            out: @out, err: @err, transport: @transport).launch(argv.first, vibe_worker: worker, **options)
       end
       unless codex && argv.length == 1
         raise Error, "usage: agent-coding-tool launch TASK --codex [--allow-write-collision] [--model MODEL] [--reasoning LEVEL]"
@@ -703,8 +703,7 @@ module AgentCodingTool
       Launcher.new(coordinator: coordinator, data_root: @data_root, source_root: @root, out: @out, err: @err, transport: @transport, **settings)
               .launch(argv.first, **options)
     rescue Launcher::WriteCollision => error
-      raise InvalidState, "launch Vibe: overlapping write reservation; operator review required" if vibe
-      retry_argv = ["act", "launch", argv.first, "--codex"]
+      retry_argv = ["act", "launch", argv.first, vibe ? "--vibe" : "--codex"]
       retry_argv.concat(["--model", options[:model]]) if options[:model]
       retry_argv.concat(["--reasoning", options[:reasoning]]) if options[:reasoning]
       retry_argv << "--allow-write-collision"

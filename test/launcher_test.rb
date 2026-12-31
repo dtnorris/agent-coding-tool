@@ -318,6 +318,66 @@ class LauncherTest < Minitest::Test
     end
   end
 
+  # The public Vibe flag authorizes manual overlap for this attempt only.
+  # All reservation checks and durable evidence are real; no Vibe process runs.
+  def test_vibe_explicit_collision_override_records_manual_reservation
+    require_relative "../lib/agent_coding_tool/native_vibe_worker"
+    fixture do
+      write_task(@data, id: "OTHER", repositories: { "repo" => { "access" => "write", "path" => @ordinary } })
+      @coordinator.prepare("OTHER")
+      @coordinator.start("OTHER")
+      @inspector.heads["repo"] = @base = "b" * 40
+      assert_equal "STALE", @coordinator.status("OTHER").fetch("status")
+      @coordinator.prepare("T")
+      other_path = File.join(@data, "state", "OTHER.yml")
+      other_before = File.binread(other_path)
+      before = @store.load("T")
+      adapter = Struct.new(:policy_digest, :authorization_digest, :evidence_dir).new("policy", "authorization")
+      adapter.define_singleton_method(:prepare!) do |report:, prompt:, fixture:, on_spawn:|
+        self.evidence_dir = File.join(fixture, "vibe")
+        Dir.mkdir(evidence_dir)
+        File.binwrite(File.join(evidence_dir, "prompt.txt"), prompt)
+        ["synthetic-vibe"]
+      end
+      instance = launcher
+      store = @store
+      attempts = 0
+      instance.define_singleton_method(:execute_vibe) do |_run_dir, _manager|
+        raise "worker handed off before reservation" unless store.load("T")["started_at"]
+        attempts += 1
+        @report.merge!("status" => "exited", "exit_status" => 0)
+        save_report
+        0
+      end
+      cli = AgentCodingTool::CLI.new(root: Dir.pwd, data_root: @data, out: @out, err: @err)
+      cli.instance_variable_set(:@coordinator, @coordinator)
+      AgentCodingTool::NativeVibeWorker.stub(:new, adapter) do
+        AgentCodingTool::Launcher.stub(:new, instance) do
+          assert_equal 2, cli.run(%w[launch T --vibe])
+          assert_includes @err.string, "act launch T --vibe --allow-write-collision"
+          assert_equal before, @store.load("T")
+          refute adapter.evidence_dir
+          refute File.exist?(File.join("#{@data}-runs", "T"))
+          assert_equal 0, attempts
+
+          assert_equal 0, cli.run(%w[launch T --vibe --allow-write-collision]), @err.string
+        end
+      end
+      assert_equal 1, attempts
+      authorization = report.fetch("collision_authorization")
+      assert_equal "explicit_permission", authorization.fetch("admission_basis")
+      assert_equal ["OTHER"], authorization.fetch("unverified_manual_conflicts").map { |row| row.fetch("task_id") }
+      assert_equal "STALE", authorization.fetch("unverified_manual_conflicts").first.fetch("status")
+      assert_equal authorization, @store.load("T").dig("write_collision_override", "launch")
+      assert_equal "operator_authorized_manual_overlap", @store.load("T").dig("write_overlap", "basis")
+      assert_equal other_before, File.binread(other_path)
+      assert_equal "vibe", report.fetch("worker")
+      refute @store.load("T")["result"]
+      assert_empty Dir.glob("#{@data}-runs/T/*/delivery.json")
+      assert_includes @err.string, "external worker isolation and activity are unverified"
+    end
+  end
+
   def test_stale_manual_in_flight_reservation_requires_judgment
     fixture do
       write_task(@data, id: 'OTHER', repositories: { 'alias' => { 'access' => 'write', 'path' => @ordinary } })
@@ -840,9 +900,13 @@ class LauncherTest < Minitest::Test
       activity = @coordinator.external_activity
       document = activity.report("OTHER", reporter: "operator", kind: "fake", scope_complete: true)
       state = @store.load("T")
-      [false, true].each do |explicit|
-        error = assert_raises(AgentCodingTool::InvalidState) { launcher.launch("T", allow_write_collision: explicit) }
-        assert_includes error.message, "external activity conflict"
+      [nil, Object.new].each do |vibe_worker|
+        [false, true].each do |explicit|
+          error = assert_raises(AgentCodingTool::InvalidState) do
+            launcher.launch("T", allow_write_collision: explicit, vibe_worker: vibe_worker)
+          end
+          assert_includes error.message, "external activity conflict"
+        end
       end
       assert_equal state, @store.load("T")
       refute File.exist?(File.join("#{@data}-runs", "T"))

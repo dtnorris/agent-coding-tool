@@ -25,7 +25,8 @@ class CLITest < Minitest::Test
         %w[launch T --vibe extra],
         %w[launch T --vibe --authorization missing.json],
         %w[launch T --vibe --model other],
-        %w[launch T --vibe --allow-write-collision]
+        %w[launch T --vibe --allow-write-collision --model other],
+        %w[launch T --vibe --allow-write-collision --reasoning high]
       ].each do |argv|
         err = StringIO.new
         cli = AgentCodingTool::CLI.new(root: dir, data_root: dir, out: StringIO.new, err: err)

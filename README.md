@@ -1432,7 +1432,11 @@ manual `start` collision contract or authorize automatic integration/publication
 Native Vibe also accepts explicit `--allow-write-collision`, but refuses
 overlap by default and never enables managed delivery. See the
 [native Vibe contract](examples/vibe_launcher/README.md#native-act-restricted-vibe-dispatch)
-for its additional restrictions.
+for its additional restrictions. The prepared ACT task also authorizes Vibe
+repository membership; private Vibe repository scopes are optional narrowing
+overrides, not a second repository registry. Explicit Vibe launch makes eligible
+tracked source in unlisted task repositories available to the Mistral model.
+Keep narrow overrides for sensitive repositories and review source before launch.
 
 An exited managed sibling may preserve committed candidate work on its original
 attempt branch without a delivery contract. Launch verifies that each advanced

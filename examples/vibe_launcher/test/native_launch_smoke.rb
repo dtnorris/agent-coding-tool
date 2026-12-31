@@ -187,7 +187,7 @@ class NativeVibeLaunchTest < Minitest::Test
 
   # Configures a private standing policy in a synthetic HOME only, then returns
   # the streamlined public command. No production authorization is usable here.
-  def configure_policy(mode: :success, bad_argv: false, bad_host: false, missing_repo: false,
+  def configure_policy(mode: :success, bad_argv: false, bad_host: false, bad_remote: false, task_defaults: false,
                        limits: {}, provider_cap: true)
     vibe = fake_vibe(mode, limits)
     git_path = File.realpath(ENV.fetch("PATH").split(File::PATH_SEPARATOR).map { |dir| File.join(dir, "git") }.find { |path| File.executable?(path) && File.file?(path) })
@@ -209,7 +209,7 @@ class NativeVibeLaunchTest < Minitest::Test
     argv << "--resume" if bad_argv
     value = {
       "schema" => "act-vibe-policy/v1", "host" => bad_host ? "wrong-fixture-host" : Socket.gethostname,
-      "repositories" => missing_repo ? @scopes.reject { |name, _| name == "reader" } : @scopes,
+      "repositories" => bad_remote ? @scopes.merge("reader" => @scopes.fetch("reader").merge("remote_url" => "wrong")) : @scopes,
       "executables" => executables, "runtime_files" => runtime,
       "model" => MODEL, "limits" => limits,
       "approval" => { "environment" => "synthetic only", "approved_argv" => argv, "evidence" => ["synthetic fixture"],
@@ -217,6 +217,7 @@ class NativeVibeLaunchTest < Minitest::Test
                       "independent_limits_verified" => true, "physical_no_shell_probes_passed" => true,
                       "real_execution_approved" => true }
     }
+    value.delete("repositories") if task_defaults
     File.write(@policy_path, "MISTRAL_API_KEY=synthetic-not-a-real-credential\nACT_VIBE_POLICY_JSON=#{JSON.generate(value)}\n")
     File.chmod(0o600, @policy_path)
     ["launch", "T", "--vibe"]
@@ -233,7 +234,7 @@ class NativeVibeLaunchTest < Minitest::Test
   # no publication, a retained journal and native delivery refusal.
   def test_public_entry_journey_two_writers
     fixture do
-      command = configure_policy
+      command = configure_policy(task_defaults: true)
       code, out, err = cli(*command)
       assert_equal 0, code, "#{out}\n#{err}"
       report = handoff
@@ -252,6 +253,8 @@ class NativeVibeLaunchTest < Minitest::Test
       assert_equal report.fetch("invocation_id"), generated.fetch("invocation_id")
       assert_equal report.fetch("vibe_policy_sha256"), generated.fetch("policy_sha256")
       assert_equal ["file.txt"], generated.dig("repositories", "alpha", "files").keys
+      assert_equal "prepared task default", generated.dig("repositories", "alpha", "scope_source")
+      assert_empty generated.dig("repositories", "reader", "new_paths")
       run_dir = File.dirname(report.fetch("vibe_evidence_path"))
       AgentCodingTool::NativeVibeWorker.verify_retained!(report, run_dir)
       assert_equal %w[alpha beta], report.fetch("vibe_candidates").keys.sort
@@ -346,10 +349,10 @@ class NativeVibeLaunchTest < Minitest::Test
     end
   end
 
-  # The policy must cover each task repository before the bounded child starts.
-  def test_unapproved_repository_refuses_before_reservation
+  # A configured remote override may not disagree with the prepared task.
+  def test_wrong_repository_override_refuses_before_reservation
     fixture do
-      code, _out, _err = cli(*configure_policy(missing_repo: true))
+      code, _out, _err = cli(*configure_policy(bad_remote: true))
       assert_equal 2, code
       refute handoff["child_pid"]
       refute YAML.safe_load_file(File.join(@data, "state", "T.yml"))["started_at"]

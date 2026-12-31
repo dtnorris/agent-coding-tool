@@ -38,6 +38,7 @@
     "NativeVibeWorkerTest#test_launcher_exit_handoff": [],
     "NativeVibeWorkerTest#test_policy_limits_and_consent_refuse_before_execution": [],
     "NativeVibeWorkerTest#test_invalid_policy_and_runtime": [],
+    "NativeVibeWorkerTest#test_task_repository_defaults_and_optional_overrides": [],
     "NativeVibeWorkerTest#test_refused_source_scopes": [],
     "NativeVibeWorkerTest#test_preflight_refusals": [],
     "NativeVibeWorkerTest#test_changed_checkout_and_source": [],

@@ -323,14 +323,14 @@ No per-task authorization file, SHA argument or shell sourcing is required.
 The adapter reads only two literal assignments: `MISTRAL_API_KEY` (the
 existing local credential, mapped only inside the isolated child to
 `H03_ACT_API_KEY`) and `ACT_VIBE_POLICY_JSON` (compact, nonsecret JSON).
-A missing/duplicate assignment, unapproved host/remote/scope, unsafe file,
+A missing/duplicate assignment, unapproved host, invalid scope override, unsafe file,
 missing exact input, runtime drift, false approval flag or argv mismatch
 refuses execution. Do not put the key in policy JSON or pass it on the
 command line. Never source this file as shell code.
 
 Review [native_policy.example.json](native_policy.example.json) as a
 non-executable template: replace the placeholders with the actual verified
-host, executable/harness identities, repository source scopes and qualification
+host, executable/harness identities, any optional source scope overrides and qualification
 evidence. Its approvals are deliberately false. Enable a reviewed policy only
 after explicit operator approval of the approved model, per-attempt finite
 limits, source transmission and restricted execution observations. Store that
@@ -370,19 +370,27 @@ approved by this coding-worker policy. Existing task-specific privacy,
 spend and host-action gates still apply; a separately approved product
 inference call is not implied by coding-worker consent.
 
-### Standing repository source scope
+### Task repository authority and optional source scope overrides
 
-The `repositories` map authorizes each logical repository key at its exact
-remote URL. The task's actual access and prepared head still control:
-a standing write-capable policy does not make an ACT read-only input writable.
-Each repository policy specifies `paths` (existing tracked inputs) and
-`new_paths` (allowed new candidate files for task writers). Rules are
-literal relative paths or directory prefixes ending in /; `*` explicitly
-allows every otherwise eligible path and should only be used for reviewed
-non-sensitive repositories. The literal token `${task_id}` expands to the
-current ACT task ID, so ACTD can be limited to `tasks/${task_id}.yml`
-without transmitting its unrelated task archive. A newly encountered repo
-requires one standing-scope review, not one authorization file per task.
+The prepared ACT task determines repository membership, pinned head and
+read/write access for both workers. No separate Vibe registration is required.
+An explicit Vibe launch authorizes making eligible tracked source from those
+repositories available to the Mistral model. For an unlisted task repository,
+ACT defaults to all eligible tracked paths and, for writers, all eligible new
+candidate paths. A read-only task repository never permits new or changed
+candidate files. The private policy's `repositories` map may be omitted or
+empty. It cannot add repositories absent from the prepared task.
+
+Existing entries remain optional narrowing overrides at the exact prepared
+remote URL; a malformed entry or remote mismatch refuses, never falls back.
+Each entry specifies `paths` (existing tracked inputs) and `new_paths` (allowed
+new candidate files for task writers). Rules are literal relative paths or
+directory prefixes ending in /; `*` allows every otherwise eligible path.
+The literal token `${task_id}` expands to the current ACT task ID, so retain
+e.g. `tasks/${task_id}.yml` for ACTD to avoid exposing its unrelated archive.
+Review each task's source for sensitive data before launch; keep narrow
+overrides for repositories with private or unrelated material. An unchanged
+existing policy retains every configured repository's narrower scope.
 
 ACT derives the exact file digests from pinned clean tracked worktree bytes
 at each invocation. Ignored/untracked files, Git metadata, credential/config
@@ -392,8 +400,12 @@ named ineligible or missing file refuses. A selected root AGENTS.md requires
 a standing `agents_md_sha256` exact-byte approval; an unapproved root
 instruction file is excluded by a broad rule or refused if explicitly named.
 A field list or name exclusion is not a comprehensive secret scanner: approve
-only source likely to be safe to transmit. New output paths must match the
-standing new-path rules and cannot overwrite omitted tracked files.
+only source likely to be safe to transmit. Source counts and scope origins are
+reported before inference; the exact selected files and scope origins are
+bound into the generated authorization. The existing input-size and prompt
+bounds still apply; use a narrow override if the default selection is too large.
+New output paths must match the effective new-path rules and cannot overwrite
+omitted tracked files.
 Missing task-specific information remains a block on dependent actions.
 
 The native adapter appends a deterministic capability/scope envelope to the
@@ -431,7 +443,8 @@ The separate opt-in smoke journey (not part of the routine suite) runs with:
 This public-entry journey uses three synthetic local repositories,
 a temporary HOME/private dotenv and an explicit fake executable. It tests
 the real CLI and reservation/worktree contracts, one generated authorization,
-missing and wrong-host policy, unapproved repository, altered argv, effective
+missing and wrong-host policy, task-default repository selection, wrong remote
+override, altered argv, effective
 configuration and output scope. It does not prove real Vibe behavior. Use
 accepted H09 evidence and one separately authorized native pilot before any
 real task launch.

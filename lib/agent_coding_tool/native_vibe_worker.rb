@@ -32,14 +32,15 @@ module AgentCodingTool
       @policy_bytes, @local_key = read_policy_file
       @policy_digest = Digest::SHA256.hexdigest(@policy_bytes)
       @policy = JSON.parse(@policy_bytes)
-      VibeLauncher::Validate.fields(@policy, %w[schema host executables runtime_files model limits repositories approval],
-                                    "ACT Vibe policy")
+      VibeLauncher::Validate.fields(@policy, %w[schema host executables runtime_files model limits approval],
+                                    "ACT Vibe policy", optional: %w[repositories])
       unless @policy["schema"] == POLICY_SCHEMA && @policy["host"] == Socket.gethostname
         raise InvalidState, "launch Vibe: policy schema or execution host mismatch"
       end
       raise InvalidState, "launch Vibe: model differs from qualified model" unless @policy["model"] == MODEL
-      unless @policy["repositories"].is_a?(Hash) && !@policy["repositories"].empty?
-        raise InvalidState, "launch Vibe: explicit repository input policy required"
+      @repository_policy = @policy.fetch("repositories", {})
+      unless @repository_policy.is_a?(Hash)
+        raise InvalidState, "launch Vibe: repository scope overrides must be an object"
       end
       super(authorization_path: @policy_path, evidence_dir: nil, execute: true,
             env: { CREDENTIAL_ENV => @local_key }, out: out, err: err,
@@ -74,7 +75,8 @@ module AgentCodingTool
     end
 
     # Binds the prepared ACT prompt and all repository scopes to the exact
-    # tracked bytes selected by the standing operator policy. Creates only a fresh private worker copy,
+    # tracked bytes allowed by ACT task access and optional standing overrides.
+    # Creates only a fresh private worker copy,
     # then runs the credential-free qualified version/help checks. Returns argv.
     def prepare!(report:, prompt:, fixture:, on_spawn:)
       @entries = report.fetch("worktrees").fetch("entries")
@@ -92,6 +94,10 @@ module AgentCodingTool
       @authorization["prompt"] = VibeLauncher::Validate.utf8(prompt, "ACT prompt") + execution_envelope
       raise InvalidState, "launch Vibe: prompt exceeds qualified bound" if @authorization["prompt"].bytesize > 65_536
       @source_before = read_source_state
+      @scopes.each do |name, scope|
+        @out.puts "Vibe source scope #{name}: #{scope.fetch('scope_source')}; #{scope.fetch('access')}; " \
+                  "#{scope.fetch('files').size} eligible tracked files available to the model"
+      end
       copy_source
       write_inputs
       preflight_vibe
@@ -363,14 +369,18 @@ module AgentCodingTool
     end
 
     # Resolves selected source bytes from ACT's actual pinned worktrees.
-    # Explicit policy remote identities must agree; broad rules exclude unsafe
+    # The prepared task inventory is the repository authority; a configured
+    # override narrows it and must match the remote. Broad rules exclude unsafe
     # input families, and a root AGENTS.md needs its standing exact-byte digest.
     # All actual selections and hashes are bound to the generated attempt record.
     def select_scopes!(task_id)
       @tracked_paths = {}
       @scopes = @entries.to_h do |entry|
         name, path = entry.values_at("name", "path")
-        spec = @policy.fetch("repositories")[name]
+        overridden = @repository_policy.key?(name)
+        spec = @repository_policy.fetch(name) do
+          { "remote_url" => entry.fetch("remote_url"), "paths" => ["*"], "new_paths" => ["*"] }
+        end
         VibeLauncher::Validate.fields(spec, %w[remote_url paths new_paths], "Vibe policy repository", optional: %w[agents_md_sha256])
         unless spec.fetch("remote_url") == entry.fetch("remote_url")
           raise VibeLauncher::Error, "Vibe policy repository remote mismatch: #{name}"
@@ -418,7 +428,8 @@ module AgentCodingTool
           raise VibeLauncher::Error, "explicit Vibe policy input unavailable"
         end
         [name, { "head" => entry.fetch("base_sha"), "access" => entry.fetch("access"), "files" => files,
-                 "new_paths" => new_paths, "excluded_count" => excluded }]
+                 "new_paths" => new_paths, "excluded_count" => excluded,
+                 "scope_source" => overridden ? "standing override" : "prepared task default" }]
       end
     end
 

@@ -337,6 +337,7 @@ class NativeVibeWorkerTest < Minitest::Test
       auth = JSON.parse(File.binread(File.join(instance.evidence_dir, "authorization.json")))
       assert auth.fetch("limits").values.all?(&:nil?)
       assert_equal %w[AGENTS.md file.txt script.sh], auth.dig("repositories", "alpha", "files").keys.sort
+      assert_equal "standing override", auth.dig("repositories", "alpha", "scope_source")
       refute_includes File.binread(File.join(instance.evidence_dir, "authorization.json")), KEY
       @report["vibe_evidence_path"] = instance.retain!(@run_dir)
       Worker.verify_retained!(@report, @run_dir)
@@ -465,7 +466,8 @@ class NativeVibeWorkerTest < Minitest::Test
       [
         ->(policy) { policy["host"] = "wrong" },
         ->(policy) { policy["model"]["name"] = "wrong" },
-        ->(policy) { policy["repositories"] = {} },
+        ->(policy) { policy["repositories"] = [] },
+        ->(policy) { policy["repositories"] = nil },
         ->(policy) { policy["runtime_files"] = {} },
         ->(policy) { policy["runtime_files"].delete(policy["runtime_files"].keys.first) },
         ->(policy) { policy["runtime_files"][policy["runtime_files"].keys.first] = "0"*64 },
@@ -490,6 +492,64 @@ class NativeVibeWorkerTest < Minitest::Test
     end
   end
 
+  # Task inventory alone supplies the default scope; existing overrides remain
+  # narrowing constraints. The modeled candidate still passes native checks.
+  def test_task_repository_defaults_and_optional_overrides
+    [:absent, :empty, :partial].each do |mode|
+      fixture do
+        case mode
+        when :absent then @policy.delete("repositories")
+        when :empty then @policy["repositories"] = {}
+        when :partial
+          @policy["repositories"].delete("alpha")
+          @policy["repositories"]["beta"]["paths"] = []
+          @policy["repositories"]["beta"]["new_paths"] = []
+          @policy["repositories"]["foreign"] = @policy["repositories"].fetch("reader")
+        end
+        write_policy
+        instance = worker
+        prepare(instance)
+        auth = JSON.parse(File.binread(File.join(instance.evidence_dir, "authorization.json")))
+        scopes = auth.fetch("repositories")
+        assert_equal %w[alpha beta reader], scopes.keys.sort
+        assert_equal %w[file.txt script.sh], scopes.dig("alpha", "files").keys.sort
+        assert_equal ["*"], scopes.dig("alpha", "new_paths")
+        assert_equal "prepared task default", scopes.dig("alpha", "scope_source")
+        assert_equal ["file.txt"], scopes.dig("reader", "files").keys
+        assert_empty scopes.dig("reader", "new_paths")
+        assert_equal "read_only", scopes.dig("reader", "access")
+        if mode == :partial
+          assert_empty scopes.dig("beta", "files")
+          assert_empty scopes.dig("beta", "new_paths")
+          assert_equal "standing override", scopes.dig("beta", "scope_source")
+          assert_equal "standing override", scopes.dig("reader", "scope_source")
+        else
+          assert_equal ["file.txt"], scopes.dig("beta", "files").keys
+          assert_equal ["*"], scopes.dig("beta", "new_paths")
+          assert_equal "prepared task default", scopes.dig("reader", "scope_source")
+        end
+        assert_equal 3, scopes.dig("alpha", "excluded_count")
+        assert_equal 0, @runner.attempts
+        next unless mode == :absent
+
+        assert_equal 0, instance.run
+        workspace = File.join(instance.evidence_dir, "workspace")
+        forbidden = ["reader/new.txt", "alpha/.env", "alpha/AGENTS.md"]
+        forbidden.each do |relative|
+          path = File.join(workspace, relative)
+          File.write(path, "forbidden")
+          assert_raises(Error) { instance.candidates!(@run_dir) }
+          assert_empty Dir.glob(File.join(@run_dir, "*.patch"))
+          File.unlink(path)
+        end
+        candidates = instance.candidates!(@run_dir)
+        assert_equal ["alpha"], candidates.keys
+        assert_equal @runner.expected_patch, File.binread(candidates.fetch("alpha").fetch("path"))
+        assert_equal 1, @runner.attempts
+      end
+    end
+  end
+
   # Invalid remote, explicit unsafe/missing path, and AGENTS identity are
   # refused during scope selection, not by the mock. No inference occurs.
   def test_refused_source_scopes
@@ -508,6 +568,12 @@ class NativeVibeWorkerTest < Minitest::Test
         assert_raises(Error) { prepare(worker) }
         assert_equal 0, @runner.attempts
       end
+    end
+    fixture do
+      @policy["repositories"]["alpha"] = nil
+      write_policy
+      assert_raises(Error) { prepare(worker) }
+      assert_equal 0, @runner.attempts
     end
   end
 

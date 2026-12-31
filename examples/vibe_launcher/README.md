@@ -343,6 +343,17 @@ HTTPS Mistral provider. Installed Vibe 3.2.9, harness 0.1.53 and the local
 reasoning-replay patch require their actual reviewed hashes, not merely
 version labels.
 
+Native ACT uses the model's documented [256K output capacity](https://docs.mistral.ai/models/mistral-5-flash)
+(256,000 tokens) for the model, agent responses and compaction, rather than
+the old 4,096-token pilot ceiling. This is a per-response model capacity,
+not a cumulative worker budget. Existing private policies must be explicitly
+updated from `model.max_output_tokens: 4096` to `256000` before the next native
+launch; the adapter does not silently override private policy. Keep the
+provider spending-cap approval and every other policy field intact. Output-limit
+retries remain zero; neither a provider length stop nor this change authorizes
+additional inference attempts. The standalone H03/H09 prototype retains its
+explicitly approved model configuration.
+
 Native ACT supplies no default max-turns, max-tokens, max-price, worker
 deadline, or host deadline. Use `"limits": {}` and omit the four Vibe limit
 flags from the approved argv template. Each individual limit remains optional;

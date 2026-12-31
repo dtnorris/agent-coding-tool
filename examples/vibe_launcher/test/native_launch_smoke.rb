@@ -103,15 +103,15 @@ class NativeVibeLaunchTest < Minitest::Test
       "bypass_tool_permissions" => false, "enabled_tools" => %w[read_file write_file edit],
       "disabled_tools" => %w[bash git_bash powershell web_search fetch subagent background_process skill],
       "outside_workdir" => "deny", "api_retry_max_elapsed_time" => 0.0, "output_limit_retries" => 0,
-      "compaction_reasoning_limit_tokens" => 0, "agent_max_output_tokens" => 4096,
-      "compaction_max_output_tokens" => 4096, "experiments" => { "enable" => false },
+      "compaction_reasoning_limit_tokens" => 0, "agent_max_output_tokens" => 256_000,
+      "compaction_max_output_tokens" => 256_000, "experiments" => { "enable" => false },
       "session_logging" => { "enabled" => true, "generate_titles" => false },
       "providers" => [{ "name" => "mistral", "api_base" => MODEL.fetch("api_base"),
                         "api_key_env_var" => "H03_ACT_API_KEY", "backend" => "generic",
                         "credential_command" => [], "extra_headers" => {}, "env_http_headers" => {} }],
       "models" => { MODEL.fetch("alias") => {
         "alias" => MODEL.fetch("alias"), "name" => MODEL.fetch("name"), "provider" => "mistral",
-        "max_context_length" => 1_000_000, "max_output_tokens" => 4096, "input_price" => 0.21,
+        "max_context_length" => 1_000_000, "max_output_tokens" => 256_000, "input_price" => 0.21,
         "output_price" => 0.6, "cached_input_price" => 0.025, "supports_images" => false, "thinking" => "off" } },
       "tools" => {}
     }

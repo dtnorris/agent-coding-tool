@@ -1437,6 +1437,10 @@ repository membership; private Vibe repository scopes are optional narrowing
 overrides, not a second repository registry. Explicit Vibe launch makes eligible
 tracked source in unlisted task repositories available to the Mistral model.
 Keep narrow overrides for sensitive repositories and review source before launch.
+Native Vibe uses the provider's documented 256K output window for the pinned
+Mistral 5 Flash model, not the former 4,096-token pilot ceiling; existing
+private policies require an explicit model-capacity update. The independent
+provider spending cap and one-attempt contract are unchanged.
 
 An exited managed sibling may preserve committed candidate work on its original
 attempt branch without a delivery contract. Launch verifies that each advanced

@@ -138,6 +138,9 @@ class NativeVibeWorkerTest < Minitest::Test
         "config" => effective_config
       }
       @export["config"]["enable_mcp"] = true if @mode == :bad_config
+      @export["config"]["agent_max_output_tokens"] = 4096 if @mode == :agent_output_drift
+      @export["config"]["compaction_max_output_tokens"] = 4096 if @mode == :compaction_output_drift
+      @export["config"]["models"]["mistral-5-0-flash"]["max_output_tokens"] = 4096 if @mode == :model_output_drift
       @export["limits"]["max_tokens"] = 50000 if @mode == :unexpected_limit
       @export["usage"]["total_tokens"] = 14 if @mode == :bad_usage
       out = option(argv, "--output-dir")
@@ -188,12 +191,12 @@ class NativeVibeWorkerTest < Minitest::Test
         "enabled_tools" => %w[read_file write_file edit],
         "disabled_tools" => %w[bash git_bash powershell web_search fetch subagent background_process skill],
         "outside_workdir" => "deny", "api_retry_max_elapsed_time" => 0.0, "output_limit_retries" => 0,
-        "compaction_reasoning_limit_tokens" => 0, "agent_max_output_tokens" => 4096, "compaction_max_output_tokens" => 4096,
+        "compaction_reasoning_limit_tokens" => 0, "agent_max_output_tokens" => 256_000, "compaction_max_output_tokens" => 256_000,
         "experiments" => { "enable" => false }, "session_logging" => { "enabled" => true, "generate_titles" => false },
         "providers" => [{ "name" => "mistral", "api_base" => model.fetch("api_base"), "api_key_env_var" => Worker::CREDENTIAL_ENV,
                           "backend" => "generic", "credential_command" => [], "extra_headers" => {}, "env_http_headers" => {} }],
         "models" => { "mistral-5-0-flash" => { "alias" => "mistral-5-0-flash", "name" => "mistral-5-0-flash",
-          "provider" => "mistral", "max_context_length" => 1_000_000, "max_output_tokens" => 4096,
+          "provider" => "mistral", "max_context_length" => 1_000_000, "max_output_tokens" => 256_000,
           "input_price" => 0.21, "output_price" => 0.6, "cached_input_price" => 0.025,
           "supports_images" => false, "thinking" => "off" } },
         "tools" => {}
@@ -323,6 +326,11 @@ class NativeVibeWorkerTest < Minitest::Test
       assert_raises(Error) { instance.run }
       argv = prepare(instance)
       assert_empty argv & LIMIT_FLAGS.values
+      config = File.binread(File.join(instance.evidence_dir, "home/.vibe/config.toml"))
+      %w[agent_max_output_tokens compaction_max_output_tokens max_output_tokens].each do |field|
+        assert_includes config.lines.map(&:chomp), "#{field} = 256000"
+      end
+      assert_includes config.lines.map(&:chomp), "output_limit_retries = 0"
       assert_equal 0, instance.run
       assert_equal 1, @runner.attempts
       assert_raises(Error) { instance.run }
@@ -336,6 +344,7 @@ class NativeVibeWorkerTest < Minitest::Test
       assert_equal "before\n", File.binread(File.join(@entries.first.fetch("path"), "file.txt"))
       auth = JSON.parse(File.binread(File.join(instance.evidence_dir, "authorization.json")))
       assert auth.fetch("limits").values.all?(&:nil?)
+      assert_equal 256_000, auth.dig("model", "max_output_tokens")
       assert_equal %w[AGENTS.md file.txt script.sh], auth.dig("repositories", "alpha", "files").keys.sort
       assert_equal "standing override", auth.dig("repositories", "alpha", "scope_source")
       refute_includes File.binread(File.join(instance.evidence_dir, "authorization.json")), KEY
@@ -466,6 +475,8 @@ class NativeVibeWorkerTest < Minitest::Test
       [
         ->(policy) { policy["host"] = "wrong" },
         ->(policy) { policy["model"]["name"] = "wrong" },
+        ->(policy) { policy["model"]["max_output_tokens"] = 4096 },
+        ->(policy) { policy["model"]["max_output_tokens"] = 1_000_000 },
         ->(policy) { policy["repositories"] = [] },
         ->(policy) { policy["repositories"] = nil },
         ->(policy) { policy["runtime_files"] = {} },
@@ -640,7 +651,7 @@ class NativeVibeWorkerTest < Minitest::Test
   # Real strict export parsing rejects configuration/limit/usage drift; bad
   # runs cannot generate candidate files. The fake never starts a process.
   def test_invalid_export_never_yields_candidate
-    %i[bad_config unexpected_limit bad_usage].each do |mode|
+    %i[bad_config unexpected_limit bad_usage agent_output_drift compaction_output_drift model_output_drift].each do |mode|
       fixture do
         @runner.mode = mode
         instance = worker

@@ -14,7 +14,8 @@ module AgentCodingTool
     MODEL = {
       "alias" => "mistral-5-0-flash", "name" => "mistral-5-0-flash",
       "provider" => "mistral", "api_base" => "https://api.mistral.ai/v1",
-      "max_context_length" => 1_000_000, "max_output_tokens" => 4096,
+      # Provider model capacity (256K), not an ACT session or pilot output budget.
+      "max_context_length" => 1_000_000, "max_output_tokens" => 256_000,
       "input_price_per_million" => 0.21, "output_price_per_million" => 0.6,
       "cached_input_price_per_million" => 0.025
     }.freeze

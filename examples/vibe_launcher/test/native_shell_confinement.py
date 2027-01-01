@@ -124,6 +124,7 @@ print('denied')
                     break
                 await asyncio.sleep(0.025)
             check((writer / "running").exists(), "active shell before parent shutdown")
+            check(not pending.done() and not (writer / "late").exists(), "delayed write still pending")
             broker.stdin.close()
             check(await asyncio.to_thread(broker.wait, 10) == 0, "parent-loss broker shutdown")
             await asyncio.gather(pending, return_exceptions=True)

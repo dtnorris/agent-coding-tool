@@ -145,6 +145,11 @@ class NativeVibeLaunchTest < Minitest::Test
         "createdAt" => now, "updatedAt" => now, "generationStatus" => "completed", "type" => "message",
         "role" => "assistant", "content" => [{ "type" => "text", "text" => "Synthetic candidate; host tests NOT RUN." }] }
     ]
+    if mode == :denied_tool
+      denied = JSON.parse(File.binread(File.join(__dir__, "fixtures", "denied_tool.json")))
+      export["warnings"] = [denied.fetch("warning")]
+      final.insert(-2, denied.fetch("effect"))
+    end
     script = <<~CODE
       #!#{RbConfig.ruby}
       require "fileutils"
@@ -234,7 +239,7 @@ class NativeVibeLaunchTest < Minitest::Test
   # no publication, a retained journal and native delivery refusal.
   def test_public_entry_journey_two_writers
     fixture do
-      command = configure_policy(task_defaults: true)
+      command = configure_policy(task_defaults: true, mode: :denied_tool)
       code, out, err = cli(*command)
       assert_equal 0, code, "#{out}\n#{err}"
       report = handoff
@@ -242,6 +247,8 @@ class NativeVibeLaunchTest < Minitest::Test
       assert_equal "exited", report.fetch("status")
       assert report.fetch("original_process_group_absent")
       assert_equal 1, report.dig("vibe_result", "inference_attempts")
+      assert_equal ["file_system.bash"], report.dig("vibe_result", "export", "warnings").map { |warning| warning.fetch("source") }
+      assert_equal true, report.fetch("final_valid")
       generated_path = File.join(report.fetch("fixture").fetch("path"), "vibe", "authorization.json")
       bytes = File.binread(generated_path)
       assert_equal report.fetch("vibe_authorization_sha256"), Digest::SHA256.hexdigest(bytes)

@@ -33,8 +33,12 @@ The launcher defaults to preflight only. Its execute path:
   and headless process retention must be off. The generated config leaves
   automatic compaction at Vibe's model-specific default. Final responses accept
   the three fully qualified file-tool names and line feeds in assistant text;
-  other control characters remain forbidden. Warnings, subagents, unknown
-  fields, truncation, missing evidence, and config drift fail closed.
+  other control characters remain forbidden. A completed policy-denied tool
+  effect with empty output, zero duration, a never/skip decision and matching
+  export warning is retained without invalidating the final response. Unmatched
+  warnings or denials, unauthorized execution, subagents, unknown fields,
+  truncation, missing evidence, and config drift fail closed. No tool permission
+  or physical execution boundary changes.
 
 This is a restricted workflow, **not a security sandbox**. In particular:
 

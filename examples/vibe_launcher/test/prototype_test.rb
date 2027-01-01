@@ -187,6 +187,9 @@ class VibeLauncherPrototypeTest < Minitest::Test
       value["config"]["models"] = value["config"]["models"].values if @mode == "models_array"
       value["config"]["models"]["h03-pinned"]["alias"] = "other" if @mode == "model_alias_drift"
       value["warnings"] = [{ "message" => "fake warning", "source" => nil }] if @mode == "warning"
+      if @mode == "denied_tool"
+        value["warnings"] = [JSON.parse(File.binread(File.join(__dir__, "fixtures", "denied_tool.json"))).fetch("warning")]
+      end
       value["subagents"] = [{ "id" => "forbidden" }] if @mode == "subagent"
       value
     end
@@ -235,6 +238,9 @@ class VibeLauncherPrototypeTest < Minitest::Test
       effect_names << "read_file" if @mode == "bare_tool"
       effects = effect_names.map { |name| { "type" => "effect", "toolName" => name } }
       effects << { "type" => "process" } if @mode == "forbidden_effect"
+      if @mode == "denied_tool"
+        effects << JSON.parse(File.binread(File.join(__dir__, "fixtures", "denied_tool.json"))).fetch("effect")
+      end
       JSON.generate([
         { "type" => "message", "role" => "user", "content" => [] },
         *effects,
@@ -442,6 +448,48 @@ class VibeLauncherPrototypeTest < Minitest::Test
       assert_equal "failed", run[:result]["status"], mode
       assert_includes run[:result]["errors"].join("\n"), message, mode
       assert_equal 1, run[:runner].headless_calls.length, mode
+    end
+  end
+
+  # Uses the retained denied-effect shape, not an invented success flag. A
+  # matching warning is retained while actual/uncertain execution still refuses.
+  def test_denied_tool_is_accepted_only_with_corroborated_no_execution
+    fixture = JSON.parse(File.binread(File.join(__dir__, "fixtures", "denied_tool.json")))
+    warning = fixture.fetch("warning")
+    history = [fixture.fetch("effect"),
+               { "id" => "assistant-1", "sessionId" => "fake-session", "turnId" => "turn-1",
+                 "createdAt" => 1, "updatedAt" => 2, "generationStatus" => "completed",
+                 "type" => "message", "role" => "assistant",
+                 "content" => [{ "type" => "text", "text" => "Host tests NOT RUN." }] }]
+    parse = ->(entries, warnings) { VibeLauncher::FinalResponse.parse(JSON.generate(entries), warnings: warnings) }
+    assert_equal "Host tests NOT RUN.", parse.call(history, [warning])
+
+    run = run_launcher("denied_tool", execute: true)
+    assert_equal 0, run[:code]
+    assert_equal "success", run[:result]["status"]
+    assert_equal [warning], run[:result].dig("export", "warnings")
+    assert_equal 1, run[:runner].headless_calls.length
+    assert File.file?(File.join(run[:evidence], "final-response.txt"))
+
+    assert_raises(VibeLauncher::Error) { parse.call(history, []) }
+    assert_raises(VibeLauncher::Error) { parse.call(history, [warning, warning]) }
+    assert_raises(VibeLauncher::Error) { parse.call(history.drop(1), [warning]) }
+    assert_raises(VibeLauncher::Error) { parse.call(history, [warning.merge("source" => "other")]) }
+    assert_raises(VibeLauncher::Error) { parse.call(history, [warning.merge("message" => "other")]) }
+
+    [
+      ->(effect) { effect["state"]["status"] = "completed" },
+      ->(effect) { effect["state"]["durationMs"] = 1 },
+      ->(effect) { effect["state"]["output"]["content"] = ["unexpected output"] },
+      ->(effect) { effect["state"]["output"]["_meta"]["approval"]["decision"] = "allow" },
+      ->(effect) { effect["state"].delete("approvalSource") },
+      ->(effect) { effect["state"]["display"]["success"] = true },
+      ->(effect) { effect["detail"]["other"] = { "toolName" => "file_system.bash" } },
+      ->(effect) { effect["detail"]["other"] = { "type" => "process" } }
+    ].each do |mutate|
+      altered = JSON.parse(JSON.generate(history))
+      mutate.call(altered.first)
+      assert_raises(VibeLauncher::Error) { parse.call(altered, [warning]) }
     end
   end
 

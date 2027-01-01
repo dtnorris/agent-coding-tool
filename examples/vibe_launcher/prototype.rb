@@ -304,15 +304,25 @@ module VibeLauncher
     end
   end
 
-  # Parses final assistant text and rejects evidence of unapproved tool calls.
+  # Parses final assistant text and rejects unapproved execution or unverified denials.
   module FinalResponse
     module_function
 
     # Returns nonempty final assistant text from Vibe's JSON history array.
-    def parse(bytes)
+    def parse(bytes, warnings: [])
       history = JSON.parse(Validate.utf8(bytes, "final output"))
       raise Error, "final output is not an array" unless history.is_a?(Array)
-      history.each { |entry| inspect_entry(entry) }
+      denied = history.map do |entry|
+        detail = denied_detail(entry)
+        inspect_entry(entry, denied_detail: detail)
+        detail && detail.fetch("toolName")
+      end.compact
+      expected = denied.map do |name|
+        { "message" => "Tool call denied: #{name} (Tool execution denied by approval policy)", "source" => name }
+      end
+      unless warnings.group_by { |warning| warning } == expected.group_by { |warning| warning }
+        raise Error, "Vibe export contains uncorroborated warnings or denials"
+      end
       entry = history.reverse.find do |candidate|
         outcome = candidate.is_a?(Hash) ? candidate["outcome"] : nil
         discarded = outcome.is_a?(Hash) && outcome["type"] == "discarded"
@@ -342,19 +352,45 @@ module VibeLauncher
       value
     end
 
+    # Recognizes a completed, never-approved tool denial in pinned Vibe 3.2.9
+    # effect evidence. Returns only its exact detail object, or nil for any
+    # ambiguity. No command is enabled; normal recursive validation still runs.
+    def denied_detail(entry)
+      return unless entry.is_a?(Hash) && entry["type"] == "effect" &&
+                    entry["generationStatus"] == "completed"
+      detail, state = entry.values_at("detail", "state")
+      return unless detail.is_a?(Hash) && state.is_a?(Hash)
+      name = detail["toolName"]
+      return unless name.is_a?(String) && !name.empty? && !FINAL_RESPONSE_TOOLS.include?(name) &&
+                    entry["title"] == name
+      error = { "message" => "Tool execution denied by approval policy", "code" => "tool_denied" }
+      approval = { "approvalSource" => "never", "approvalType" => "never", "decision" => "skip" }
+      return unless state.keys.sort == %w[approvalSource approvalType decision display durationMs error output outputText status].sort &&
+                    state.values_at("status", "decision", "approvalType", "approvalSource", "durationMs", "outputText") ==
+                    ["failed", "skip", "never", "never", 0, ""] &&
+                    state["error"] == error.merge("details" => nil) &&
+                    state["output"] == { "type" => "failure", "content" => [],
+                                         "_meta" => { "approval" => approval },
+                                         "error" => error.merge("retryable" => false) } &&
+                    state["display"].is_a?(Hash) && state["display"]["success"] == false
+      detail
+    end
+
     # Recursively refuses process effects and tool names outside the allowlist.
-    def inspect_entry(value)
+    # Only the exact structurally verified denial detail may name a denied tool;
+    # nested effects and other tool names remain subject to the original check.
+    def inspect_entry(value, denied_detail: nil)
       case value
       when Hash
-        if value["toolName"] && !FINAL_RESPONSE_TOOLS.include?(value["toolName"])
+        if value["toolName"] && !FINAL_RESPONSE_TOOLS.include?(value["toolName"]) && !value.equal?(denied_detail)
           raise Error, "unapproved tool in final output"
         end
         if %w[process subagent background_process].include?(value["type"])
           raise Error, "forbidden effect in final output"
         end
-        value.each_value { |child| inspect_entry(child) }
+        value.each_value { |child| inspect_entry(child, denied_detail: denied_detail) }
       when Array
-        value.each { |child| inspect_entry(child) }
+        value.each { |child| inspect_entry(child, denied_detail: denied_detail) }
       end
     end
   end
@@ -764,15 +800,12 @@ module VibeLauncher
       @export = export_summary(export)
       raise Error, "process/export exit mismatch" unless result.code == export["exit_code"]
       validate_effective_config(export["config"])
-      if export["warnings"] && !export["warnings"].empty?
-        raise Error, "Vibe export contains warnings"
-      end
       unless export["outcome"] == "finished" && result.code == 0 && export["stop_reason"].nil? && export["error"].nil?
         @status = "failed"
         return result.code || 2
       end
       validate_success_evidence(export)
-      final = FinalResponse.parse(redact(result.stdout))
+      final = FinalResponse.parse(redact(result.stdout), warnings: export.fetch("warnings", []))
       File.binwrite(File.join(@evidence_dir, "final-response.txt"), redact(final))
       @final_response = { "path" => "final-response.txt", "sha256" => Digest::SHA256.hexdigest(redact(final)) }
       @status = "success"

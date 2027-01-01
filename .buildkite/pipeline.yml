@@ -16,3 +16,12 @@ steps:
       queue: act-macos
     command: bash .buildkite/acceptance.sh split
     timeout_in_minutes: 20
+  - label: "Vibe physical confinement (offline)"
+    key: vibe-physical-confinement
+    agents:
+      queue: act-macos
+    depends_on:
+      - acceptance-legacy
+      - acceptance-split
+    command: bash .buildkite/vibe_confinement.sh
+    timeout_in_minutes: 5

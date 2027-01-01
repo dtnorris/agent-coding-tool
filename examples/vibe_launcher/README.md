@@ -483,6 +483,16 @@ and helper. Reimplementing that client in Ruby would test our interpretation
 of the protocol rather than actual Vibe interoperability. This is a targeted
 exception to ACT's Ruby implementation standard in [AGENTS.md](../../AGENTS.md).
 
+Buildkite runs this diagnostic once in the required `vibe-physical-confinement`
+step, after both Ruby acceptance jobs finish. It does not participate in the
+Ruby coverage or measured acceptance runtime, and is not duplicated per mode.
+Every eligible `act-macos` agent must have Vibe 3.2.9 and harness 0.1.53
+installed in the existing uv tool environment, or an operator-configured
+`ACT_CI_VIBE_PYTHON` pointing to that runtime's absolute interpreter path.
+The gate fails on an absent or mismatched runtime; it does not install packages,
+read private policy, or request inference. CI evidence is separate from the
+standing shell policy approval on the actual execution host.
+
 Before enabling the standing shell policy, run the production broker integration
 gate on the approved macOS host (synthetic fixtures only, no inference):
 

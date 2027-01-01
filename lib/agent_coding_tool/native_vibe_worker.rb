@@ -2,9 +2,10 @@
 
 require "socket"
 require_relative "../../examples/vibe_launcher/prototype"
+require_relative "native_vibe_shell"
 
 module AgentCodingTool
-  # Native ACT adapter for the qualified, restricted Vibe 3.2.9 file-tool worker.
+  # Native ACT adapter for Vibe 3.2.9 with optional physically confined Bash.
   # ACT owns reservations and worktrees; no Git administrative files or ambient
   # configuration enter the worker's ordinary-file workspace.
   class NativeVibeWorker < VibeLauncher::Launcher
@@ -34,11 +35,12 @@ module AgentCodingTool
       @policy_digest = Digest::SHA256.hexdigest(@policy_bytes)
       @policy = JSON.parse(@policy_bytes)
       VibeLauncher::Validate.fields(@policy, %w[schema host executables runtime_files model limits approval],
-                                    "ACT Vibe policy", optional: %w[repositories])
+                                    "ACT Vibe policy", optional: %w[repositories shell])
       unless @policy["schema"] == POLICY_SCHEMA && @policy["host"] == Socket.gethostname
         raise InvalidState, "launch Vibe: policy schema or execution host mismatch"
       end
       raise InvalidState, "launch Vibe: model differs from qualified model" unless @policy["model"] == MODEL
+      @shell_policy = @policy["shell"]
       @repository_policy = @policy.fetch("repositories", {})
       unless @repository_policy.is_a?(Hash)
         raise InvalidState, "launch Vibe: repository scope overrides must be an object"
@@ -67,6 +69,13 @@ module AgentCodingTool
         raise InvalidState, "launch Vibe: Vibe/harness/replay-patch identities required"
       end
       @runtime_files.each_value { |digest| VibeLauncher::Validate.digest(digest, "runtime SHA-256") }
+      if @policy.key?("shell")
+        NativeVibeShell.verify_policy!(@shell_policy, @runtime_files)
+        unless @approval["physical_shell_probes_passed"] == true
+          raise VibeLauncher::Error, "Vibe confined shell approval required"
+        end
+        @authorization["shell"] = @shell_policy
+      end
       verify_executables
       refuse_managed_files
     rescue JSON::ParserError
@@ -100,10 +109,17 @@ module AgentCodingTool
                   "#{scope.fetch('files').size} eligible tracked files available to the model"
       end
       copy_source
+      if @shell_policy
+        writers = @entries.select { |entry| entry["access"] == "write" }.map { |entry| File.join(@workspace, entry.fetch("name")) }
+        @shell = NativeVibeShell.new(policy: @shell_policy, workspace: @workspace, writers: writers,
+                                    evidence_dir: @evidence_dir, runner: @runner, env: git_env)
+        @authorization["shell_binding"] = @shell.authorization
+      end
       write_inputs
       preflight_vibe
       @argv = build_argv
-      raise VibeLauncher::Error, "forbidden Vibe argv" unless (@argv & VibeLauncher::FORBIDDEN_ARGV).empty?
+      forbidden = VibeLauncher::FORBIDDEN_ARGV - (@shell ? ["--agent-socket"] : [])
+      raise VibeLauncher::Error, "forbidden Vibe argv" unless (@argv & forbidden).empty?
       authorize_execution
       # A unique host-owned authorization is generated for this invocation,
       # not reusable by another task or attempt. Never retain the .env or key.
@@ -112,7 +128,7 @@ module AgentCodingTool
       @authorization_digest = Digest::SHA256.hexdigest(@authorization_bytes)
       private_write(File.join(@evidence_dir, "authorization.json"), @authorization_bytes)
       @bound_inputs = [@prompt_file, @system_prompt_file, File.join(@vibe_home, "config.toml"),
-                       File.join(@evidence_dir, "authorization.json")].to_h { |file| [file, Digest::SHA256.file(file).hexdigest] }
+                       File.join(@evidence_dir, "authorization.json"), *(@shell&.inputs || [])].to_h { |file| [file, Digest::SHA256.file(file).hexdigest] }
       @prepared = true
       @argv
     rescue VibeLauncher::Error, SystemCallError => error
@@ -323,7 +339,10 @@ module AgentCodingTool
     # operator-attested before omitting any H09 limit. This does not verify
     # Mistral's account settings or authorize a paid run by itself.
     def validate_approval_authorization
-      super(optional: %w[provider_spend_cap_verified])
+      super(optional: %w[provider_spend_cap_verified physical_shell_probes_passed])
+      if @approval.key?("physical_shell_probes_passed")
+        VibeLauncher::Validate.boolean(@approval["physical_shell_probes_passed"], "physical_shell_probes_passed")
+      end
       if @approval.key?("provider_spend_cap_verified")
         VibeLauncher::Validate.boolean(@approval["provider_spend_cap_verified"], "provider_spend_cap_verified")
       end
@@ -458,16 +477,22 @@ module AgentCodingTool
       unless @bound_inputs.all? { |path, hash| assert_private_path(path) && Digest::SHA256.file(path).hexdigest == hash }
         raise VibeLauncher::Error, "Vibe prompt/system/config changed before execution"
       end
+      @shell&.start
       @executing = true
-      execute_once
+      code = execute_once
+      @shell&.stop
+      @shell&.verify_completed! if code == 0
+      code
     ensure
       @executing = false
+      @shell&.stop
     end
 
     # Keeps qualified executable checks and also binds the installed runtime
     # (including harness RECORD and local replay patch) to operator evidence.
     def verify_executables
       super
+      NativeVibeShell.verify_policy!(@shell_policy, @runtime_files) if @shell_policy
       @runtime_files.each do |path, digest|
         unless File.file?(path) && File.realpath(path) == path && !File.symlink?(path) &&
                Digest::SHA256.file(path).hexdigest == digest
@@ -496,7 +521,7 @@ module AgentCodingTool
         File.foreach(path) do |line|
           value = JSON.parse(VibeLauncher::Validate.utf8(line, "journal record"))
           raise VibeLauncher::Error, "invalid journal record" unless value.is_a?(Hash)
-          VibeLauncher::FinalResponse.inspect_entry(value)
+          VibeLauncher::FinalResponse.inspect_entry(value, allowed_tools: final_response_tools)
           records += 1
         end
       end
@@ -538,16 +563,69 @@ module AgentCodingTool
     # Exact ACT prompt remains intact; a deterministic runtime envelope narrows
     # available capabilities without overriding task-specific restrictions.
     def execution_envelope
+      tool_authority = if @shell_policy
+                         "Use read_file, write_file, edit and Bash only within the physically confined copy. " \
+                           "Run authorized focused local checks; do not claim host acceptance. Task-specific restrictions take precedence. "
+                       else
+                         "Only read_file, write_file and edit are authorized; do not invoke shell. " \
+                           "No testing or checkpoint command can run inside this worker. Do not claim tests ran. "
+                       end
       "\n\n--- ACT RESTRICTED VIBE EXECUTION ENVELOPE ---\n" \
         "The task above retains its authority. Work only inside the disposable working directory. " \
         "Each repository is a directory named by its logical key; access and approved file paths: #{JSON.generate(@scopes.transform_values { |scope| scope.slice('access', 'files', 'new_paths').merge('files' => scope['files'].keys) })}.\n" \
         "Host paths, real checkouts, Git administration, ACTD and live services are not worker roots. " \
-        "Only read_file, write_file and edit are authorized; do not invoke shell, Git, network, connectors, skills, delegated agents or background tasks. " \
-        "No testing or checkpoint command can run inside this worker. Do not claim tests ran, refreshed remote refs, live-data compatibility or host acceptance. " \
+        "#{tool_authority}Do not invoke Git administration, network, connectors, skills, delegated agents or background tasks. " \
+        "Do not claim refreshed remote refs, live-data compatibility or host acceptance. " \
         "Report missing required inputs and blocked actions, preserving task constraints; never infer real configuration or financial data. " \
         "Modify approved writable paths only. The host generates separate root-relative candidate patches and checks applicability; " \
         "host test, checkpoint, publication, email and other writes remain manual. No retry, fallback, publication or lifecycle mutation by the worker.\n" \
         "--- END ACT RESTRICTED VIBE EXECUTION ENVELOPE ---\n"
+    end
+
+    # The socket binds model file and Bash tools to the same confined copy.
+    def workspace_arguments
+      @shell ? ["--agent-socket", @shell.socket_path] : super
+    end
+
+    # Expands the host-owned socket placeholder for exact argv authorization.
+    def expand_path_placeholders(value)
+      super(value).gsub('${shell_socket}', @shell&.socket_path.to_s)
+    end
+
+    # Retains the file-only pilot tool policy unless the native shell is approved.
+    def enabled_tools
+      @shell_policy ? super + ["bash"] : super
+    end
+
+    # Enables only the ordinary POSIX shell; all other exclusions remain.
+    def disabled_tools
+      @shell_policy ? super - ["bash"] : super
+    end
+
+    # Preserves denial of alternate shell and process tool families.
+    def denied_shell_tools
+      @shell_policy ? super - ["bash"] : super
+    end
+
+    # Accepts native Bash calls only for the physically confined attempt.
+    def final_response_tools
+      @shell_policy ? super + ["file_system.bash"] : super
+    end
+
+    # Keeps host instructions authoritative and does not override task restrictions.
+    def worker_system_prompt
+      return super unless @shell_policy
+      "Use only approved file and Bash tools inside the ACT-confined disposable copy. " \
+        "Honor task-specific restrictions, read-only repositories and host-owned gates. " \
+        "No network, Git administration, MCP, connector, subagent or background actions.\n"
+    end
+
+    # Requires actual socket support before a shell attempt can be reserved.
+    def preflight_vibe
+      super
+      if @shell && !File.binread(File.join(@evidence_dir, "preflight-help.stdout")).include?("--agent-socket")
+        raise VibeLauncher::Error, "Vibe agent socket unavailable"
+      end
     end
 
     # Limits the portable path grammar; explicit byte approval permits tracked

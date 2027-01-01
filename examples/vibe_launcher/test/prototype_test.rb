@@ -464,6 +464,20 @@ class VibeLauncherPrototypeTest < Minitest::Test
     parse = ->(entries, warnings) { VibeLauncher::FinalResponse.parse(JSON.generate(entries), warnings: warnings) }
     assert_equal "Host tests NOT RUN.", parse.call(history, [warning])
 
+    # Confined mode changes the execution allowlist, not the denial contract.
+    confined_tools = VibeLauncher::FINAL_RESPONSE_TOOLS + ["file_system.bash"]
+    assert_raises(VibeLauncher::Error) do
+      VibeLauncher::FinalResponse.parse(JSON.generate(history), warnings: [warning], allowed_tools: confined_tools)
+    end
+    disabled_history = JSON.parse(JSON.generate(history).gsub("file_system.bash", "file_system.git_bash"))
+    disabled_warning = JSON.parse(JSON.generate(warning).gsub("file_system.bash", "file_system.git_bash"))
+    assert_equal "Host tests NOT RUN.", VibeLauncher::FinalResponse.parse(
+      JSON.generate(disabled_history), warnings: [disabled_warning], allowed_tools: confined_tools)
+    executed_history = [{ "type" => "effect", "toolName" => "file_system.bash" }, history.last]
+    assert_equal "Host tests NOT RUN.", VibeLauncher::FinalResponse.parse(
+      JSON.generate(executed_history), allowed_tools: confined_tools)
+    assert_raises(VibeLauncher::Error) { parse.call(executed_history, []) }
+
     run = run_launcher("denied_tool", execute: true)
     assert_equal 0, run[:code]
     assert_equal "success", run[:result]["status"]

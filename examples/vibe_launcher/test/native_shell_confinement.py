@@ -3,6 +3,7 @@
 import asyncio
 import importlib.metadata
 import json
+import os
 from pathlib import Path
 import shlex
 import socket
@@ -15,7 +16,7 @@ from vibe.app_server._agent_socket import connect_agent_socket
 from mistralai_vibe_local_harness.vibe._sandbox import HelperCrashCount, SandboxUnavailableError
 from mistralai_vibe_local_harness.vibe._shell_tools import BashArgs, run_bash
 
-BROKER = Path(__file__).resolve().parents[3] / "lib/agent_coding_tool/native_vibe_shell.py"
+BROKER = Path(__file__).resolve().parents[3] / "lib/agent_coding_tool/native_vibe_shell_broker.rb"
 
 
 def check(condition, label):
@@ -25,7 +26,7 @@ def check(condition, label):
     print("PASS:", label, flush=True)
 
 
-async def journey(root, listener):
+async def journey(root, listener, ruby):
     """Use actual Seatbelt and Vibe helpers with synthetic disposable inputs."""
     workspace = root / "workspace"
     writer, reader, outside = workspace / "writer", workspace / "reader", root / "outside"
@@ -34,16 +35,18 @@ async def journey(root, listener):
         path.mkdir(parents=True, mode=0o700)
     for path in (writer, reader, outside):
         (path / "seed").write_text(path.name)
+    (reader / "binary").write_bytes(bytes((0, 255, 128, 10)))
     (writer / ".git").mkdir()
     (writer / ".git/config").write_text("git marker")
     (writer / "escape").symlink_to(outside)
     config_path, profile_path, sock, ready = (root / name for name in ("config", "profile", "rpc.sock", "ready"))
     config_path.write_text(json.dumps(
         {"workspace": str(workspace), "writers": [str(writer)], "home": str(home), "tmp": str(temporary),
-         "socket": str(sock), "ready": str(ready), "profile": str(profile_path), "report": str(root / "report")}))
+         "socket": str(sock), "ready": str(ready), "profile": str(profile_path), "report": str(root / "report"),
+         "python": sys.executable, "python_roots": [sys.prefix, sys.base_prefix, os.path.dirname(os.path.realpath(sys.executable))]}))
     env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "TMPDIR": str(temporary),
            "ACT_PROBE_HOST_ONLY": "synthetic host marker"}
-    argv = [sys.executable, "-I", str(BROKER)]
+    argv = [ruby, str(BROKER)]
     profile_path.write_bytes(subprocess.check_output([*argv, "profile", str(config_path)], env=env))
     with subprocess.Popen([*argv, "serve", str(config_path)], env=env, stdin=subprocess.PIPE) as broker:
         try:
@@ -69,6 +72,8 @@ async def journey(root, listener):
             check(await shell("find writer reader -name seed -type f | sort") == "reader/seed\nwriter/seed",
                   "actual Vibe find and sort")
             check(await agent.sandbox.read_file(str(reader / "seed"), 3) == b"rea", "sandbox readFile and byte bound")
+            check(await agent.sandbox.read_file(str(reader / "binary"), 3) == bytes((0, 255, 128)),
+                  "sandbox readFile preserves binary bytes")
             check(await agent.sandbox.read_file(str(outside / "seed"), 16) is None, "sandbox readFile outside denied")
             await shell("printf changed > writer/result")
             check((writer / "result").read_text() == "changed", "writable copy")
@@ -145,6 +150,9 @@ def main():
     """Use the pinned runtime and synthetic loopback listener; no inference."""
     if sys.platform != "darwin" or importlib.metadata.version("mistral-vibe") != "3.2.9" or importlib.metadata.version("mistralai-vibe-harness") != "0.1.53":
         raise RuntimeError("expected pinned macOS Vibe runtime")
+    if len(sys.argv) != 2 or not Path(sys.argv[1]).is_absolute():
+        raise RuntimeError("pass the ACT Ruby executable as an absolute path")
+    ruby = sys.argv[1]
     with tempfile.TemporaryDirectory(prefix="act-vibe-shell-", dir="/private/tmp") as temp:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", 0))
@@ -152,7 +160,7 @@ def main():
             with socket.create_connection(listener.getsockname(), timeout=2):
                 connection, _address = listener.accept()
                 connection.close()
-            asyncio.run(journey(Path(temp), listener))
+            asyncio.run(journey(Path(temp), listener, ruby))
     print("PASS: production broker; no inference requested", flush=True)
 
 

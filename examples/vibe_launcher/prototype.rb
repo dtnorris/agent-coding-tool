@@ -118,9 +118,12 @@ module VibeLauncher
       end
     end
 
-    # Creates a runner. The optional spawn callback is only for focused tests.
-    def initialize(on_spawn: nil)
+    # Creates a runner with the legacy capture bound by default. The callback
+    # also lets the native broker register the command group for cancellation.
+    def initialize(on_spawn: nil, capture_limit: CAPTURE_LIMIT, require_complete_capture: false)
       @on_spawn = on_spawn
+      @capture_limit = capture_limit
+      @require_complete_capture = require_complete_capture
     end
 
     # Spawns exactly once, with no shell and no inherited environment. Timeouts
@@ -156,9 +159,12 @@ module VibeLauncher
         interrupted = true
         status = stop_group(pid, "INT", 2.0) || stop_group(pid, "TERM", 1.0) || stop_group(pid, "KILL", 1.0)
       end
-      readers.each do |thread|
+      readers.each_with_index do |thread, index|
         thread.join(0.2)
-        thread.kill if thread.alive?
+        if thread.alive?
+          flags[%i[stdout stderr][index]] = true if @require_complete_capture
+          thread.kill
+        end
       end
       Result.new(argv: argv, stdout: stdout, stderr: stderr, status: status, pid: pid,
                  timed_out: timed_out, interrupted: interrupted,
@@ -173,7 +179,7 @@ module VibeLauncher
     def capture(io, buffer, flags, key)
       loop do
         chunk = io.readpartial(16_384)
-        remaining = CAPTURE_LIMIT - buffer.bytesize
+        remaining = @capture_limit - buffer.bytesize
         if remaining.positive?
           kept = chunk.byteslice(0, remaining)
           buffer << kept

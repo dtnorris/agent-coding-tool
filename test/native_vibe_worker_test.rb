@@ -406,18 +406,23 @@ class NativeVibeWorkerTest < Minitest::Test
       env = { "PATH" => "/usr/bin:/bin" }
       runner = Object.new
       runner.define_singleton_method(:run) do |argv, cwd:, env:, seconds:|
-        raise "wrong profile request" unless argv[0..2] == [python, "-I", AgentCodingTool::NativeVibeShell::BROKER] &&
-                                            argv[3] == "profile" && cwd == workspace &&
-                                            env == { "PATH" => "/usr/bin:/bin" } && seconds == 10
-        VibeLauncher::CommandRunner::Result.new(stdout: "(version 1)\n", stderr: "", status: FakeRunner::Status.new(0, nil))
+        expected = [python, "-I", "-c", AgentCodingTool::NativeVibeShellBroker::PYTHON_ROOT_QUERY]
+        raise "wrong runtime query" unless argv == expected && cwd == workspace &&
+                                           env == { "PATH" => "/usr/bin:/bin" } && seconds == 10
+        VibeLauncher::CommandRunner::Result.new(stdout: JSON.generate(%w[/synthetic/venv /synthetic/base /synthetic/bin]),
+                                                stderr: "", status: FakeRunner::Status.new(0, nil))
       end
       shell = AgentCodingTool::NativeVibeShell.new(policy: { "python" => python }, workspace: workspace,
         writers: [writer], evidence_dir: evidence, runner: runner, env: env, transport_parent: @root)
       config = JSON.parse(File.read(File.join(evidence, "shell-config.json")))
       assert_equal [writer], config.fetch("writers")
-      assert_equal Digest::SHA256.hexdigest("(version 1)\n"), shell.authorization.fetch("profile_sha256")
+      assert_equal python, config.fetch("python")
+      profile = File.binread(config.fetch("profile"))
+      assert_includes profile, "(deny network*)"
+      assert_includes profile, "(allow file-write* (subpath #{JSON.generate(writer)}))"
+      assert_equal Digest::SHA256.hexdigest(profile), shell.authorization.fetch("profile_sha256")
       spawn = lambda do |child_env, *argv, **options|
-        assert_equal [python, "-I", AgentCodingTool::NativeVibeShell::BROKER, "serve", File.join(evidence, "shell-config.json")], argv
+        assert_equal [RbConfig.ruby, AgentCodingTool::NativeVibeShell::BROKER, "serve", File.join(evidence, "shell-config.json")], argv
         assert_equal true, options.fetch(:unsetenv_others)
         assert_equal config.fetch("home"), child_env.fetch("HOME")
         refute child_env.key?(Worker::CREDENTIAL_ENV)
@@ -437,6 +442,80 @@ class NativeVibeWorkerTest < Minitest::Test
       refute File.exist?(File.dirname(shell.socket_path))
       File.write(config.fetch("report"), JSON.generate("initialized" => false))
       assert_raises(VibeLauncher::Error) { shell.verify_completed! }
+    end
+  end
+
+  # Exercises the Ruby endpoint's real JSON-RPC socket and parent-liveness
+  # control path. The only fake is the Seatbelt child process runner.
+  def test_ruby_shell_broker_protocol
+    Dir.mktmpdir("act-rpc-", "/tmp") do |tmp|
+      root = File.realpath(tmp)
+      workspace = File.join(root, "workspace")
+      writer = File.join(workspace, "writer")
+      reader = File.join(workspace, "reader")
+      FileUtils.mkdir_p([writer, reader])
+      config = { "workspace" => workspace, "writers" => [writer], "home" => File.join(root, "home"),
+                 "tmp" => File.join(root, "tmp"), "socket" => File.join(root, "rpc.sock"),
+                 "ready" => File.join(root, "ready"), "profile" => File.join(root, "profile"),
+                 "report" => File.join(root, "report"), "python" => "/synthetic/bin/python",
+                 "python_roots" => %w[/synthetic/venv /synthetic/base /synthetic/bin] }
+      profile = AgentCodingTool::NativeVibeShellBroker.profile(config)
+      assert_includes profile, "(allow file-write* (subpath #{JSON.generate(writer)}))"
+      refute_includes profile, "(allow file-write* (subpath #{JSON.generate(reader)}))"
+      assert_includes profile, "(deny network*)"
+      calls = []
+      runner = Object.new
+      runner.define_singleton_method(:run) do |argv, cwd:, env:, seconds:|
+        calls << [argv, cwd, env, seconds]
+        stdout = if argv.last == "printf ready"
+                   "ready"
+                 elsif argv.include?("--disable-gems")
+                   "YWJj\n"
+                 else
+                   "ok"
+                 end
+        VibeLauncher::CommandRunner::Result.new(stdout: stdout, stderr: "", status: FakeRunner::Status.new(0, nil))
+      end
+      broker = AgentCodingTool::NativeVibeShellBroker.new(config, runner_factory: ->(_on_spawn) { runner })
+      read_end, write_end = IO.pipe
+      thread = Thread.new { broker.serve(parent: read_end) }
+      begin
+        Timeout.timeout(3) do
+          sleep(0.01) until File.exist?(config.fetch("ready"))
+        end
+        rpc = lambda do |method, params|
+          Timeout.timeout(3) do
+            UNIXSocket.open(config.fetch("socket")) do |socket|
+              socket.write(JSON.generate("jsonrpc" => "2.0", "id" => 1, "method" => method, "params" => params) + "\n")
+              JSON.parse(socket.gets)
+            end
+          end
+        end
+        assert_equal(-32000, rpc.call("sandbox/execute", { "command" => "denied", "cwd" => workspace, "timeout" => nil }).dig("error", "code"))
+        handshake = rpc.call("agent/initialize", { "protocolVersion" => 2, "vibeVersion" => "3.2.9" }).fetch("result")
+        assert_equal config.fetch("python"), handshake.fetch("python")
+        assert_equal "ok", rpc.call("sandbox/execute", { "command" => "printf ok", "cwd" => workspace, "timeout" => 10 }).dig("result", "stdout")
+        assert_equal "YWJj", rpc.call("sandbox/readFile", { "path" => File.join(reader, "file"), "maxBytes" => 3 }).dig("result", "contentBase64")
+        assert_equal(-32000, rpc.call("sandbox/execute", { "command" => "outside", "cwd" => root, "timeout" => nil }).dig("error", "code"))
+        assert_equal(-32000, rpc.call("sandbox/readFile", { "path" => "relative", "maxBytes" => 3 }).dig("error", "code"))
+        assert_equal(-32000, rpc.call("tools/call", {}).dig("error", "code"))
+        assert_equal 3, calls.length
+        calls.each do |argv, _cwd, env, _seconds|
+          assert_equal [AgentCodingTool::NativeVibeShellBroker::SANDBOX, "-f", config.fetch("profile")], argv.first(3)
+          refute env.key?(Worker::CREDENTIAL_ENV)
+        end
+        assert_equal [RbConfig.ruby, "--disable-gems", "-e"], calls.last.first[3, 3]
+      ensure
+        write_end.close
+        unless thread.join(5)
+          thread.kill
+          thread.join
+          flunk "broker did not stop on parent closure"
+        end
+        read_end.close
+      end
+      assert_equal({ "initialized" => true, "executions" => 3, "shutdown_failed" => false },
+                   JSON.parse(File.binread(config.fetch("report"))))
     end
   end
 

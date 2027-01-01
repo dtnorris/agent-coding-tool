@@ -469,7 +469,8 @@ real task launch.
 Native ACT can opt into Vibe 3.2.9's protocol-v2 agent socket. This replaces
 `--workdir` with ACT's private `--agent-socket`; the external prototype and
 existing file-only policies remain unchanged. File and Bash tool effects are
-served through an ACT-owned credential-free Seatbelt broker. Writable task
+served through an ACT-owned Ruby Seatbelt broker using ACT's existing command
+runner. The broker receives no provider credential. Writable task
 copies are writable, reader copies and runtime files are read-only, Git
 administration and network access are denied, and the provider process alone
 receives the provider key. The broker stops before candidate preservation.
@@ -480,9 +481,10 @@ Before enabling the standing shell policy, run the production broker integration
 gate on the approved macOS host (synthetic fixtures only, no inference):
 
 ```sh
+act_ruby="$(bundle exec ruby -rrbconfig -e 'print RbConfig.ruby')" &&
 env -i PATH=/usr/bin:/bin \
   ~/.local/share/uv/tools/mistral-vibe/bin/python -I \
-  examples/vibe_launcher/test/native_shell_confinement.py
+  examples/vibe_launcher/test/native_shell_confinement.py "$act_ruby"
 ```
 
 After successful host review, add a top-level `shell` policy object with
@@ -494,5 +496,7 @@ reference. Update the approved argv template by replacing
 `--workdir ${workspace}` with `--agent-socket ${shell_socket}`,
 moving Bash from disabled tools to enabled tools (immediately after edit).
 Do not change any session limits or credentials. The actual profile, broker
-digest and invocation binding are retained in each attempt. If startup or
+digest and invocation binding are retained in each attempt. Python is used
+only to discover the pinned Vibe interpreter paths and run Vibe's own helper,
+not to implement the ACT broker. If startup or
 shutdown fails, ACT refuses a successful candidate; there is no host fallback.

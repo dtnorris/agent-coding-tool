@@ -9,6 +9,7 @@ require "stringio"
 require "time"
 require "tmpdir"
 require_relative "../prototype"
+require_relative "fixtures/tool_evidence"
 
 # Launcher contract tests with no child processes and no Mistral requests.
 class VibeLauncherPrototypeTest < Minitest::Test
@@ -466,6 +467,7 @@ class VibeLauncherPrototypeTest < Minitest::Test
 
     # Confined mode changes the execution allowlist, not the denial contract.
     confined_tools = VibeLauncher::FINAL_RESPONSE_TOOLS + ["file_system.bash"]
+    check_projected_effects(history.last, parse, confined_tools)
     assert_raises(VibeLauncher::Error) do
       VibeLauncher::FinalResponse.parse(JSON.generate(history), warnings: [warning], allowed_tools: confined_tools)
     end
@@ -621,6 +623,64 @@ class VibeLauncherPrototypeTest < Minitest::Test
   end
 
   private
+
+  # Check both tool policies against one synthetic assistant response. Missing
+  # or contradictory evidence must raise even for an enabled Bash tool.
+  def check_projected_effects(assistant, parse, confined_tools)
+    effects, warnings = ToolEvidence.attempt
+    response = effects + [assistant]
+    assert_equal "Host tests NOT RUN.", parse.call(response, warnings.reverse)
+    [warnings.drop(1), warnings + [warnings.last], warnings.drop(1) + [warnings.last],
+     warnings.drop(1) + [warnings.first.merge("source" => "other")]].each do |wrong|
+      assert_raises(VibeLauncher::Error) { parse.call(response, wrong) }
+    end
+    assert_raises(VibeLauncher::Error) { parse.call([assistant.merge("source" => effects.first)], []) }
+
+    confined = ->(entries, notices) do
+      VibeLauncher::FinalResponse.parse(JSON.generate(entries), warnings: notices, allowed_tools: confined_tools)
+    end
+    assert_equal "Host tests NOT RUN.", confined.call(response, warnings)
+    [
+      ->(effect) { effect["state"]["output"]["connectorNoticeCount"] = 1 },
+      ->(effect) { effect["state"]["output"].delete("connectorNoticeCount") },
+      ->(effect) { effect["state"]["output"]["connectorNoticeCount"] = 0.0 },
+      ->(effect) { effect["state"]["output"]["mode"] = "details" },
+      ->(effect) { effect["detail"]["input"]["mode"] = effect["state"]["output"]["mode"] = "all_connector_capabilities" },
+      ->(effect) { effect["detail"]["mcpApp"] = { "kind" => "connector" } },
+      ->(effect) { effect["detail"]["display"]["other"] = { "toolName" => "other" } },
+      ->(effect) { effect["state"]["status"] = "running" },
+      ->(effect) { effect["state"]["decision"] = "execute" }
+    ].each do |mutate|
+      effect = ToolEvidence.discovery("best_match")
+      mutate.call(effect)
+      assert_raises(VibeLauncher::Error) { parse.call([effect, assistant], []) }
+    end
+    [
+      ->(effect) { effect["title"] = "other" },
+      ->(effect) { effect["generationStatus"] = "running" },
+      ->(effect) { effect["state"]["decision"] = "execute" },
+      ->(effect) { effect["state"]["display"]["message"] = "executed" },
+      ->(effect) { effect["state"]["output"]["_meta"]["approval"]["approvalSource"] = "never" },
+      ->(effect) { effect["state"]["output"]["error"]["retryable"] = true },
+      ->(effect) { effect["state"]["outputText"] = "executed" },
+      ->(effect) { effect["state"].delete("durationMs") },
+      ->(effect) { effect["detail"]["input"]["extra"] = { "type" => "subagent" } }
+    ].each do |mutate|
+      effect, notice = ToolEvidence.denial(ToolEvidence::CALLBACK)
+      mutate.call(effect)
+      [[], [notice]].each do |notices|
+        assert_raises(VibeLauncher::Error) { confined.call([effect, assistant], notices) }
+      end
+    end
+    effect, notice = ToolEvidence.denial(ToolEvidence::OUTSIDE + " other reason")
+    assert_raises(VibeLauncher::Error) { confined.call([effect, assistant], [notice]) }
+    duplicate = JSON.generate(response).sub('"connectorNoticeCount":0', '"connectorNoticeCount":1,"connectorNoticeCount":0')
+    assert_raises(VibeLauncher::Error) { VibeLauncher::FinalResponse.parse(duplicate, warnings: warnings) }
+    %w[process subagent background_process].each do |kind|
+      effect = { "type" => "effect", "detail" => { "kind" => kind, "toolName" => "file_system.bash" } }
+      assert_raises(VibeLauncher::Error) { confined.call([effect, assistant], []) }
+    end
+  end
 
   # Writes one non-executed dummy file with an executable mode and pinned digest.
   def dummy_executable(name)

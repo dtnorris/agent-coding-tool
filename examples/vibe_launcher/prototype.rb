@@ -237,7 +237,7 @@ module VibeLauncher
     # Parses and validates export structure, outcome/exit mapping and limits.
     def parse(bytes, authorization)
       raise Error, "export is too large" if bytes.bytesize > EXPORT_LIMIT
-      value = JSON.parse(Validate.utf8(bytes, "export"))
+      value = JSON.parse(Validate.utf8(bytes, "export"), allow_duplicate_key: false)
       Validate.fields(value, EXPORT_REQUIRED, "export", optional: EXPORT_OPTIONAL)
       outcome = Validate.string(value["outcome"], "export outcome")
       expected_exit = OUTCOME_EXITS.fetch(outcome) { raise Error, "unknown export outcome" }
@@ -299,7 +299,7 @@ module VibeLauncher
       raise Error, "export limits differ from authorization" unless actual == wanted
     end
 
-    # Validates warning objects; the launcher separately refuses any warning.
+    # Validate warning objects before matching them to individual refusals.
     def validate_warnings(value)
       raise Error, "invalid warnings" unless value.is_a?(Array)
       value.each do |warning|
@@ -316,19 +316,10 @@ module VibeLauncher
 
     # Returns nonempty final assistant text from Vibe's JSON history array.
     def parse(bytes, warnings: [], allowed_tools: FINAL_RESPONSE_TOOLS)
-      history = JSON.parse(Validate.utf8(bytes, "final output"))
+      history = JSON.parse(Validate.utf8(bytes, "final output"), allow_duplicate_key: false)
       raise Error, "final output is not an array" unless history.is_a?(Array)
-      denied = history.map do |entry|
-        detail = denied_detail(entry, allowed_tools: allowed_tools)
-        inspect_entry(entry, denied_detail: detail, allowed_tools: allowed_tools)
-        detail && detail.fetch("toolName")
-      end.compact
-      expected = denied.map do |name|
-        { "message" => "Tool call denied: #{name} (Tool execution denied by approval policy)", "source" => name }
-      end
-      unless warnings.group_by { |warning| warning } == expected.group_by { |warning| warning }
-        raise Error, "Vibe export contains uncorroborated warnings or denials"
-      end
+      expected = history.flat_map { |entry| inspect_record(entry, allowed_tools: allowed_tools) }
+      check_warnings(warnings, expected)
       entry = history.reverse.find do |candidate|
         outcome = candidate.is_a?(Hash) ? candidate["outcome"] : nil
         discarded = outcome.is_a?(Hash) && outcome["type"] == "discarded"
@@ -358,45 +349,154 @@ module VibeLauncher
       value
     end
 
-    # Recognizes a completed, never-approved tool denial in pinned Vibe 3.2.9
-    # effect evidence. Returns only its exact detail object, or nil for any
-    # ambiguity. No command is enabled; normal recursive validation still runs.
-    def denied_detail(entry, allowed_tools: FINAL_RESPONSE_TOOLS)
-      return unless entry.is_a?(Hash) && entry["type"] == "effect" &&
-                    entry["generationStatus"] == "completed"
-      detail, state = entry.values_at("detail", "state")
-      return unless detail.is_a?(Hash) && state.is_a?(Hash)
-      name = detail["toolName"]
-      return unless name.is_a?(String) && !name.empty? && !allowed_tools.include?(name) &&
-                    entry["title"] == name
-      error = { "message" => "Tool execution denied by approval policy", "code" => "tool_denied" }
-      approval = { "approvalSource" => "never", "approvalType" => "never", "decision" => "skip" }
-      return unless state.keys.sort == %w[approvalSource approvalType decision display durationMs error output outputText status].sort &&
-                    state.values_at("status", "decision", "approvalType", "approvalSource", "durationMs", "outputText") ==
-                    ["failed", "skip", "never", "never", 0, ""] &&
-                    state["error"] == error.merge("details" => nil) &&
-                    state["output"] == { "type" => "failure", "content" => [],
-                                         "_meta" => { "approval" => approval },
-                                         "error" => error.merge("retryable" => false) } &&
-                    state["display"].is_a?(Hash) && state["display"]["success"] == false
-      detail
+    # Compare each stream independently to the export. Identical refusals
+    # require identical warning counts. Missing or extra warnings raise Error.
+    def check_warnings(warnings, expected)
+      unless warnings.is_a?(Array) && warnings.tally == expected.tally
+        raise Error, "Vibe export contains uncorroborated warnings or denials"
+      end
     end
 
-    # Recursively refuses process effects and tool names outside the allowlist.
-    # Only the exact structurally verified denial detail may name a denied tool;
-    # nested effects and other tool names remain subject to the original check.
-    def inspect_entry(value, denied_detail: nil, allowed_tools: FINAL_RESPONSE_TOOLS)
+    # Only history entries and direct delta operations can establish an
+    # exception. Return their expected warnings or raise Error on unsafe data.
+    def inspect_record(value, allowed_tools:, journal: false)
+      entries = journal ? projection_entries(value) : [value]
+      verified = {}.compare_by_identity
+      warnings = entries.filter_map do |entry|
+        next unless entry.is_a?(Hash) && entry["type"] == "effect"
+        detail, state = entry.values_at("detail", "state")
+        discovery = detail.is_a?(Hash) && detail["toolName"] == "search_tool_functions"
+        next unless discovery || denial?(state)
+        Validate.fields(entry, %w[type title generationStatus detail state], "tool effect",
+                        optional: %w[id sessionId turnId createdAt updatedAt relatedEntryId inputEntryId toolCallId])
+        Validate.fields(detail, %w[kind toolName input display], "tool detail", optional: %w[mcpApp])
+        unless entry["generationStatus"] == "completed" && detail["input"].is_a?(Hash) &&
+               detail["display"].is_a?(Hash) && detail["mcpApp"].nil?
+          raise Error, "invalid Vibe tool effect"
+        end
+        verified[detail] = true
+        if discovery
+          validate_discovery(entry, detail, state)
+          next
+        end
+        denial_warning(entry, detail, state, allowed_tools, journal)
+      end
+      inspect_entry(value, verified: verified, allowed_tools: allowed_tools)
+      warnings
+    end
+
+    # Extract only Vibe 3.2.9 projection entries. Reject malformed deltas
+    # while leaving all other journal content subject to recursive inspection.
+    def projection_entries(record)
+      return [] unless record["type"] == "projection_delta"
+      payload = record["payload"]
+      delta = payload["delta"] if payload.is_a?(Hash)
+      raise Error, "invalid journal delta" unless delta.is_a?(Array)
+      delta.filter_map do |operation|
+        raise Error, "invalid journal operation" unless operation.is_a?(Hash)
+        next unless %w[append_entry replace_entry].include?(operation["op"])
+        entry = operation["entry"]
+        raise Error, "invalid journal entry" unless entry.is_a?(Hash)
+        if operation["op"] == "replace_entry" && (!entry["id"].is_a?(String) || entry["id"] != operation["id"])
+          raise Error, "mismatched journal replacement"
+        end
+        entry
+      end
+    end
+
+    # Core reports local searches as completed effects. Require the exact
+    # summary, without connector notices, invocation arguments or execution.
+    # Returns normally for a local search, otherwise raises Error.
+    def validate_discovery(entry, detail, state)
+      Validate.fields(state, %w[status output outputText display], "discovery state",
+                      optional: %w[durationMs approvalSource approvalType decision])
+      output = Validate.fields(state["output"], %w[mode toolCount connectorNoticeCount], "discovery output")
+      Validate.integer(output["toolCount"], "discovery tool count", minimum: 0)
+      display = state["display"]
+      unless entry["title"] == "Searching for relevant tools" && detail["kind"] == "tool" &&
+             detail["display"]["summary"] == entry["title"] && %w[best_match details].include?(output["mode"]) &&
+             detail["input"] == { "mode" => output["mode"] } && output["connectorNoticeCount"].eql?(0) &&
+             state["status"] == "completed" && state["outputText"] == "" && state.fetch("durationMs", 0) == 0 &&
+             state.values_at("decision", "approvalType", "approvalSource").all?(&:nil?) &&
+             display.is_a?(Hash) && display["success"] == true && display["approvalNote"].nil? &&
+             display.fetch("warnings", []) == []
+        raise Error, "invalid Vibe tool discovery"
+      end
+    end
+
+    # Detect partial denials even for enabled tools. An inconsistent skip
+    # must never fall through as ordinary execution. Returns a boolean.
+    def denial?(state)
+      return false unless state.is_a?(Hash)
+      return true if state["status"] == "skipped"
+      output = state["output"]
+      metadata = output["_meta"] if output.is_a?(Hash)
+      approval = metadata["approval"] if metadata.is_a?(Hash)
+      errors = [state["error"], output.is_a?(Hash) && output["error"]]
+      return true if errors.any? { |error| error.is_a?(Hash) && error["code"] == "tool_denied" }
+      [state, approval].any? do |item|
+        item.is_a?(Hash) && (item["decision"] == "skip" || item["approvalType"] == "never" || item["approvalSource"] == "never")
+      end
+    end
+
+    # Vibe reports the supplied path spelling, which can be relative.
+    OUTSIDE_WORKDIR = Regexp.new(
+      '\AAccess denied: \S.* (?:is|are) outside the working directory, and outside_workdir = "deny" ' \
+      'forbids access there\. Do not retry this path or work around the restriction; use paths inside the ' \
+      'working directory\. Only the user can open access, by allowlisting the path or changing outside_workdir ' \
+      'in the Vibe configuration\.\z'
+    )
+
+    # Return the CLI warning only for a coherent, unexecuted refusal. Raw
+    # deltas precede the public zero-duration and empty-text defaults. Any
+    # contradictory state, error or approval metadata raises Error.
+    def denial_warning(entry, detail, state, allowed_tools, journal)
+      raise Error, "invalid denial detail" unless state["error"].is_a?(Hash)
+      name = Validate.string(detail["toolName"], "denied tool")
+      message = Validate.string(state["error"]["message"], "denial reason")
+      approval = { "approvalSource" => "never", "approvalType" => "never", "decision" => "skip" }
+      reason = message
+      case message
+      when "Tool execution denied by approval policy"
+        raise Error, "unexpected policy denial" if allowed_tools.include?(name)
+      when "Tool execution denied by approval callback"
+        approval.merge!("approvalSource" => "user", "approvalType" => "ask")
+        reason = "needs approval, which a headless run cannot give"
+      else
+        raise Error, "unknown Vibe denial" unless OUTSIDE_WORKDIR.match?(message)
+      end
+      error = { "message" => message, "code" => "tool_denied" }
+      display = { "success" => false, "message" => message }
+      unless journal
+        display.merge!("verb" => "", "warnings" => [], "approvalNote" => nil, "suffix" => "")
+      end
+      expected = approval.merge("status" => "failed", "error" => error.merge("details" => nil), "display" => display,
+        "output" => { "type" => "failure", "content" => [], "_meta" => { "approval" => approval },
+                      "error" => error.merge("retryable" => false) })
+      expected.merge!("durationMs" => 0, "outputText" => "") unless journal
+      unless entry["title"] == name && state == expected &&
+             %w[tool shell file_read file_write file_edit file_search].include?(detail["kind"])
+        raise Error, "invalid Vibe denial"
+      end
+      { "message" => "Tool call denied: #{name} (#{reason})", "source" => name }
+    end
+
+    # Recursively refuse process effects and unapproved names anywhere except
+    # the exact verified detail objects. Raises Error on any violation.
+    def inspect_entry(value, verified: {}, allowed_tools: FINAL_RESPONSE_TOOLS)
       case value
       when Hash
-        if value["toolName"] && !allowed_tools.include?(value["toolName"]) && !value.equal?(denied_detail)
+        if value.key?("toolName") && !allowed_tools.include?(value["toolName"]) && !verified.key?(value)
           raise Error, "unapproved tool in final output"
         end
-        if %w[process subagent background_process].include?(value["type"])
+        if %w[process subagent background_process].include?(value["type"]) ||
+           (value["type"] == "effect" && value["detail"].is_a?(Hash) &&
+            %w[process subagent background_process].include?(value["detail"]["kind"]))
           raise Error, "forbidden effect in final output"
         end
-        value.each_value { |child| inspect_entry(child, denied_detail: denied_detail, allowed_tools: allowed_tools) }
+        value.each_value { |child| inspect_entry(child, verified: verified, allowed_tools: allowed_tools) }
       when Array
-        value.each { |child| inspect_entry(child, denied_detail: denied_detail, allowed_tools: allowed_tools) }
+        value.each { |child| inspect_entry(child, verified: verified, allowed_tools: allowed_tools) }
       end
     end
   end

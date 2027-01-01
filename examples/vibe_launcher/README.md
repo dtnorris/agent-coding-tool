@@ -33,10 +33,16 @@ The launcher defaults to preflight only. Its execute path:
   and headless process retention must be off. The generated config leaves
   automatic compaction at Vibe's model-specific default. Final responses accept
   the three fully qualified file-tool names and line feeds in assistant text;
-  other control characters remain forbidden. A completed policy-denied tool
-  effect with empty output, zero duration, a never/skip decision and matching
-  export warning is retained without invalidating the final response. Unmatched
-  warnings or denials, unauthorized execution, subagents, unknown fields,
+  other control characters remain forbidden. Completed `search_tool_functions`
+  summaries for `best_match` and `details` require zero connector notices and
+  confer no execution permission. A policy or outside-workdir refusal must
+  record a never/skip decision. A headless approval refusal must record an
+  ask/user skip and the callback denial. Both require a failed, unexecuted
+  effect with empty content and matching errors and approval metadata.
+  Native ACT matches the journal projections and final history independently
+  to the exact export warnings, including repeated calls. The journal omits
+  the zero duration and empty output text that Vibe adds to final denials.
+  Unmatched warnings or denials, unauthorized execution, subagents, unknown fields,
   truncation, missing evidence, and config drift fail closed. No tool permission
   or physical execution boundary changes.
 

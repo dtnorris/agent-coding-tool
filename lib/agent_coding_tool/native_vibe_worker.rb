@@ -514,18 +514,21 @@ module AgentCodingTool
       paths = Dir.glob(File.join(@export_dir, "session", "**", "*.jsonl"))
       records = 0
       total = 0
+      expected = []
+      tools = final_response_tools
       paths.each do |path|
         assert_private_path(path)
         total += File.size(path)
         raise VibeLauncher::Error, "journal exceeds evidence bound" if total > EVIDENCE_LIMIT
         File.foreach(path) do |line|
-          value = JSON.parse(VibeLauncher::Validate.utf8(line, "journal record"))
+          value = JSON.parse(VibeLauncher::Validate.utf8(line, "journal record"), allow_duplicate_key: false)
           raise VibeLauncher::Error, "invalid journal record" unless value.is_a?(Hash)
-          VibeLauncher::FinalResponse.inspect_entry(value, allowed_tools: final_response_tools)
+          expected.concat(VibeLauncher::FinalResponse.inspect_record(value, allowed_tools: tools, journal: true))
           records += 1
         end
       end
       raise VibeLauncher::Error, "missing journal records" if records.zero?
+      VibeLauncher::FinalResponse.check_warnings(export.fetch("warnings", []), expected)
     end
 
     # Verifies retained-evidence integrity before the inherited in-place

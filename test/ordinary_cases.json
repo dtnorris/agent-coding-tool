@@ -33,6 +33,10 @@
     "IceboxTest#test_unsafe_reservation_locks_are_refused": []
   },
   "test/native_vibe_worker_test.rb": {
+    "NativeVibeWorkerTest#test_confined_shell_native_contract": [],
+    "NativeVibeWorkerTest#test_native_shell_broker_wrapper": [],
+    "NativeVibeWorkerTest#test_ruby_shell_broker_protocol": [],
+    "NativeVibeWorkerTest#test_bash_evidence_requires_confined_shell": [],
     "NativeVibeWorkerTest#test_modeled_candidate_and_recovery": [],
     "NativeVibeWorkerTest#test_public_vibe_dispatch_refusals": [],
     "NativeVibeWorkerTest#test_launcher_exit_handoff": [],

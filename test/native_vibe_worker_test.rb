@@ -519,6 +519,31 @@ class NativeVibeWorkerTest < Minitest::Test
     end
   end
 
+  # Models the macOS process table during shutdown. Only the broker-owned
+  # helper and its nested Bash group may be signaled; observation failure
+  # must still clean up the original stopped group and refuse completion.
+  def test_ruby_shell_broker_nested_group_shutdown
+    config = { "workspace" => "/", "home" => "/synthetic/home", "tmp" => "/synthetic/tmp" }
+    broker = AgentCodingTool::NativeVibeShellBroker.new(config)
+    signals = []
+    rows = [[101, 100, 101, "T"], [102, 101, 102, "T"], [103, 102, 102, "T"],
+            [200, 1, 200, "S"]]
+    send_signal = ->(signal, target) { signals << [signal, target]; 1 }
+    Process.stub(:getpgrp, 100) do
+      Process.stub(:kill, send_signal) do
+        broker.stub(:process_rows, rows) { broker.send(:kill_group, 101) }
+        assert_equal [["STOP", -101], ["STOP", -102], ["KILL", -102], ["KILL", -101]], signals
+        refute broker.instance_variable_get(:@shutdown_failed)
+        signals.clear
+        broker.stub(:process_rows, -> { raise VibeLauncher::Error, "synthetic observation failure" }) do
+          broker.send(:kill_group, 101)
+        end
+        assert_equal [["STOP", -101], ["KILL", -101]], signals
+        assert broker.instance_variable_get(:@shutdown_failed)
+      end
+    end
+  end
+
   # File-only launches continue to reject Bash records.
   def test_bash_evidence_requires_confined_shell
     record = { "type" => "effect", "toolName" => "file_system.bash" }

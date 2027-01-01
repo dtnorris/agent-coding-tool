@@ -238,11 +238,78 @@ module AgentCodingTool
       client.close unless client.closed?
     end
 
-    # Signals only an owned command group; missing groups are already stopped.
+    # Stops the owned helper group before observing descendants. Vibe's
+    # helper starts Bash in its own group, which must be stopped and killed
+    # before the parent disappears. Observation failure refuses completion.
     def kill_group(pid)
-      Process.kill("KILL", -pid)
-    rescue Errno::ESRCH
-      nil
+      groups = []
+      begin
+        Process.kill("STOP", -pid)
+        groups << pid
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+        loop do
+          rows = process_rows
+          children = rows.group_by { |row| row[1] }
+          pending = rows.select { |row| groups.include?(row[2]) }
+          owned = {}
+          until pending.empty?
+            row = pending.shift
+            next if owned.key?(row[0])
+            owned[row[0]] = row
+            pending.concat(children.fetch(row[0], []))
+          end
+          nested = owned.values.map { |row| row[2] }.uniq - groups
+          nested.each do |group|
+            leader = owned[group]
+            unless group > 1 && group != Process.getpgrp && leader && leader[2] == group
+              raise VibeLauncher::Error, "unverified nested sandbox process group"
+            end
+            Process.kill("STOP", -group)
+            groups << group
+          rescue Errno::ESRCH
+            # The group exited between observation and the stop signal.
+            next
+          end
+          break if nested.empty? && owned.values.all? { |row| row[3].start_with?("T", "Z") }
+          if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+            raise VibeLauncher::Error, "sandbox process groups did not stop"
+          end
+          sleep(0.01)
+        end
+      rescue Errno::ESRCH
+        # Original group exited before it could be stopped.
+        nil
+      rescue VibeLauncher::Error, SystemCallError
+        @shutdown_failed = true
+      ensure
+        # Never leave a group we stopped suspended, even on observation error.
+        ([pid] + groups).uniq.reverse_each do |group|
+          Process.kill("KILL", -group)
+        rescue Errno::ESRCH
+          nil
+        rescue SystemCallError
+          @shutdown_failed = true
+        end
+      end
+    end
+
+    # Reads only numeric process identities and states using the host's fixed
+    # ps executable. No command lines, worker input, or credentials are used.
+    def process_rows
+      result = VibeLauncher::CommandRunner.new.run(
+        ["/bin/ps", "-axo", "pid=,ppid=,pgid=,state="],
+        cwd: @workspace, env: @env, seconds: 2)
+      unless result.code == 0 && result.stderr.empty? && !result.timed_out &&
+             !result.interrupted && !result.stdout_truncated && !result.stderr_truncated
+        raise VibeLauncher::Error, "sandbox process observation failed"
+      end
+      result.stdout.lines.map do |line|
+        fields = line.split
+        unless fields.length == 4 && fields.first(3).all? { |field| field.match?(/\A\d+\z/) }
+          raise VibeLauncher::Error, "invalid sandbox process observation"
+        end
+        [*fields.first(3).map(&:to_i), fields.last]
+      end
     end
 
     # Cancels live work and closes sockets before the host can preserve a candidate.

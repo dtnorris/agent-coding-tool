@@ -311,7 +311,7 @@ module AgentCodingTool
           }
           if manual_conflicts.any?
             @report["collision_authorization"]["unverified_manual_conflicts"] = manual_conflicts
-            boundary = @vibe_worker ? "new worker uses restricted file tools and verified disposable worktrees" :
+            boundary = @vibe_worker ? "new worker uses ACT-authorized tools and verified disposable worktrees" :
               "new worker isolation verified by worktree/sandbox checks"
             @err.puts "PARALLEL DEVELOPMENT: operator authorized; #{boundary}; external worker isolation and activity are unverified; managed delivery disabled."
           end

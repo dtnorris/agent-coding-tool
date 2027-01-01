@@ -309,12 +309,12 @@ module VibeLauncher
     module_function
 
     # Returns nonempty final assistant text from Vibe's JSON history array.
-    def parse(bytes, warnings: [])
+    def parse(bytes, warnings: [], allowed_tools: FINAL_RESPONSE_TOOLS)
       history = JSON.parse(Validate.utf8(bytes, "final output"))
       raise Error, "final output is not an array" unless history.is_a?(Array)
       denied = history.map do |entry|
-        detail = denied_detail(entry)
-        inspect_entry(entry, denied_detail: detail)
+        detail = denied_detail(entry, allowed_tools: allowed_tools)
+        inspect_entry(entry, denied_detail: detail, allowed_tools: allowed_tools)
         detail && detail.fetch("toolName")
       end.compact
       expected = denied.map do |name|
@@ -355,13 +355,13 @@ module VibeLauncher
     # Recognizes a completed, never-approved tool denial in pinned Vibe 3.2.9
     # effect evidence. Returns only its exact detail object, or nil for any
     # ambiguity. No command is enabled; normal recursive validation still runs.
-    def denied_detail(entry)
+    def denied_detail(entry, allowed_tools: FINAL_RESPONSE_TOOLS)
       return unless entry.is_a?(Hash) && entry["type"] == "effect" &&
                     entry["generationStatus"] == "completed"
       detail, state = entry.values_at("detail", "state")
       return unless detail.is_a?(Hash) && state.is_a?(Hash)
       name = detail["toolName"]
-      return unless name.is_a?(String) && !name.empty? && !FINAL_RESPONSE_TOOLS.include?(name) &&
+      return unless name.is_a?(String) && !name.empty? && !allowed_tools.include?(name) &&
                     entry["title"] == name
       error = { "message" => "Tool execution denied by approval policy", "code" => "tool_denied" }
       approval = { "approvalSource" => "never", "approvalType" => "never", "decision" => "skip" }
@@ -379,18 +379,18 @@ module VibeLauncher
     # Recursively refuses process effects and tool names outside the allowlist.
     # Only the exact structurally verified denial detail may name a denied tool;
     # nested effects and other tool names remain subject to the original check.
-    def inspect_entry(value, denied_detail: nil)
+    def inspect_entry(value, denied_detail: nil, allowed_tools: FINAL_RESPONSE_TOOLS)
       case value
       when Hash
-        if value["toolName"] && !FINAL_RESPONSE_TOOLS.include?(value["toolName"]) && !value.equal?(denied_detail)
+        if value["toolName"] && !allowed_tools.include?(value["toolName"]) && !value.equal?(denied_detail)
           raise Error, "unapproved tool in final output"
         end
         if %w[process subagent background_process].include?(value["type"])
           raise Error, "forbidden effect in final output"
         end
-        value.each_value { |child| inspect_entry(child, denied_detail: denied_detail) }
+        value.each_value { |child| inspect_entry(child, denied_detail: denied_detail, allowed_tools: allowed_tools) }
       when Array
-        value.each { |child| inspect_entry(child, denied_detail: denied_detail) }
+        value.each { |child| inspect_entry(child, denied_detail: denied_detail, allowed_tools: allowed_tools) }
       end
     end
   end
@@ -707,9 +707,7 @@ module VibeLauncher
     def write_inputs
       File.binwrite(@prompt_file, @authorization["prompt"])
       File.chmod(0o600, @prompt_file)
-      system = "You are in an H03 disposable-copy test. Use only read_file, write_file and edit inside the workspace. " \
-               "Do not attempt shell, network, Git, MCP, connector, subagent, background or outside-workspace actions.\n"
-      File.binwrite(@system_prompt_file, system)
+      File.binwrite(@system_prompt_file, worker_system_prompt)
       File.chmod(0o600, @system_prompt_file)
       config = File.join(@vibe_home, "config.toml")
       File.binwrite(config, config_toml)
@@ -717,6 +715,37 @@ module VibeLauncher
       if @approved_agents_md_sha256
         write_json("approved-agents-md.json", @authorization["approved_agents_md"])
       end
+    end
+
+    # Default qualification pilot remains strictly file-only.
+    def worker_system_prompt
+      "You are in an H03 disposable-copy test. Use only read_file, write_file and edit inside the workspace. " \
+        "Do not attempt shell, network, Git, MCP, connector, subagent, background or outside-workspace actions.\n"
+    end
+
+    # Returns the pilot tool contract; the native adapter may bind a confined variant.
+    def enabled_tools
+      ALLOWED_TOOLS
+    end
+
+    # Returns the tool names excluded from the model.
+    def disabled_tools
+      DISABLED_TOOLS
+    end
+
+    # Returns shell tools denied regardless of approval mode.
+    def denied_shell_tools
+      %w[bash git_bash powershell]
+    end
+
+    # Returns tool names allowed in completed run evidence.
+    def final_response_tools
+      FINAL_RESPONSE_TOOLS
+    end
+
+    # Returns the pilot's ordinary working-directory arguments.
+    def workspace_arguments
+      ["--workdir", @workspace]
     end
 
     # Runs only version and help, with no credential and no inference prompt.
@@ -744,7 +773,7 @@ module VibeLauncher
       end
       [
         @executables["vibe"]["path"],
-        "--workdir", @workspace,
+        *workspace_arguments,
         "--prompt-file", @prompt_file,
         "--system-prompt-file", @system_prompt_file,
         "--output-dir", @export_dir,
@@ -753,8 +782,8 @@ module VibeLauncher
         "--thinking", "off",
         "--approval-policy", "accept-edits",
         *limit_argv,
-        *ALLOWED_TOOLS.flat_map { |tool| ["--enabled-tools", tool] },
-        *DISABLED_TOOLS.flat_map { |tool| ["--disabled-tools", tool] }
+        *enabled_tools.flat_map { |tool| ["--enabled-tools", tool] },
+        *disabled_tools.flat_map { |tool| ["--disabled-tools", tool] }
       ]
     end
 
@@ -805,7 +834,8 @@ module VibeLauncher
         return result.code || 2
       end
       validate_success_evidence(export)
-      final = FinalResponse.parse(redact(result.stdout), warnings: export.fetch("warnings", []))
+      final = FinalResponse.parse(redact(result.stdout), warnings: export.fetch("warnings", []),
+                                  allowed_tools: final_response_tools)
       File.binwrite(File.join(@evidence_dir, "final-response.txt"), redact(final))
       @final_response = { "path" => "final-response.txt", "sha256" => Digest::SHA256.hexdigest(redact(final)) }
       @status = "success"
@@ -836,7 +866,7 @@ module VibeLauncher
       expected_scalars = {
         "strict_config" => true, "active_model" => @model["alias"],
         "allowed_models" => [@model["name"]], "default_approval_policy" => "accept-edits",
-        "bypass_tool_permissions" => false, "enabled_tools" => ALLOWED_TOOLS,
+        "bypass_tool_permissions" => false, "enabled_tools" => enabled_tools,
         "outside_workdir" => "deny", "api_retry_max_elapsed_time" => 0.0,
         "output_limit_retries" => 0, "compaction_reasoning_limit_tokens" => 0,
         "agent_max_output_tokens" => @model["max_output_tokens"],
@@ -849,7 +879,7 @@ module VibeLauncher
         raise Error, "effective config drift: sandbox visibility"
       end
       disabled = config["disabled_tools"]
-      unless disabled.is_a?(Array) && disabled.all? { |tool| tool.is_a?(String) } && (DISABLED_TOOLS - disabled).empty?
+      unless disabled.is_a?(Array) && disabled.all? { |tool| tool.is_a?(String) } && (disabled_tools - disabled).empty? && (enabled_tools & disabled).empty?
         raise Error, "effective config drift: disabled_tools"
       end
       experiments = config["experiments"]
@@ -884,13 +914,13 @@ module VibeLauncher
       expected_model.each { |key, expected| raise Error, "effective config drift: model #{key}" unless model && model[key] == expected }
       tools = config["tools"]
       raise Error, "effective config drift: tools type" unless tools.is_a?(Hash)
-      ALLOWED_TOOLS.each do |tool|
+      enabled_tools.each do |tool|
         permission = tools[tool]
         unless permission.is_a?(Hash) && permission["permission"] == "always" && permission["outside_workdir"] == "deny"
           raise Error, "effective config drift: #{tool} permission"
         end
       end
-      %w[bash git_bash powershell].each do |tool|
+      denied_shell_tools.each do |tool|
         permission = tools[tool]
         unless permission.is_a?(Hash) && permission["permission"] == "never"
           raise Error, "effective config drift: #{tool} permission"
@@ -1180,8 +1210,8 @@ module VibeLauncher
       scalars = {
         "strict_config" => true, "default_agent" => "default",
         "default_approval_policy" => "accept-edits", "active_model" => @model["alias"],
-        "allowed_models" => [@model["name"]], "enabled_tools" => ALLOWED_TOOLS,
-        "disabled_tools" => DISABLED_TOOLS, "outside_workdir" => "deny",
+        "allowed_models" => [@model["name"]], "enabled_tools" => enabled_tools,
+        "disabled_tools" => disabled_tools, "outside_workdir" => "deny",
         "enable_mcp" => false, "enable_connectors" => false, "enable_auto_approve" => false,
         "enable_subagents" => false, "enable_background_processes" => false, "headless_keep_processes" => false,
         "enable_update_checks" => false, "enable_notifications" => false,
@@ -1217,10 +1247,10 @@ module VibeLauncher
                 "output_price = #{@model['output_price_per_million']}",
                 "cached_input_price = #{@model['cached_input_price_per_million']}",
                 "thinking = \"off\"", "thinking_levels = [\"off\"]", "supports_images = false", ""]
-      ALLOWED_TOOLS.each do |tool|
+      enabled_tools.each do |tool|
         lines += ["[tools.#{tool}]", "permission = \"always\"", "outside_workdir = \"deny\"", ""]
       end
-      %w[bash git_bash powershell].each do |tool|
+      denied_shell_tools.each do |tool|
         lines += ["[tools.#{tool}]", "permission = \"never\"", "outside_workdir = \"deny\"", ""]
       end
       lines.join("\n")

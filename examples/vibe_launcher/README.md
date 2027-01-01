@@ -463,3 +463,36 @@ override, altered argv, effective
 configuration and output scope. It does not prove real Vibe behavior. Use
 accepted H09 evidence and one separately authorized native pilot before any
 real task launch.
+
+### Native confined Bash (macOS)
+
+Native ACT can opt into Vibe 3.2.9's protocol-v2 agent socket. This replaces
+`--workdir` with ACT's private `--agent-socket`; the external prototype and
+existing file-only policies remain unchanged. File and Bash tool effects are
+served through an ACT-owned credential-free Seatbelt broker. Writable task
+copies are writable, reader copies and runtime files are read-only, Git
+administration and network access are denied, and the provider process alone
+receives the provider key. The broker stops before candidate preservation.
+Repository scope rules, task-specific constraints, and host validation remain
+authoritative; this does not grant live-service or Git publication authority.
+
+Before enabling the standing shell policy, run the production broker integration
+gate on the approved macOS host (synthetic fixtures only, no inference):
+
+```sh
+env -i PATH=/usr/bin:/bin \
+  ~/.local/share/uv/tools/mistral-vibe/bin/python -I \
+  examples/vibe_launcher/test/native_shell_confinement.py
+```
+
+After successful host review, add a top-level `shell` policy object with
+`python` (absolute Vibe environment interpreter path), `python_sha256` (the
+actual interpreter executable digest), and `sandbox_exec_sha256` (the digest
+of `/usr/bin/sandbox-exec`). Set
+`approval.physical_shell_probes_passed` to true and retain the evidence
+reference. Update the approved argv template by replacing
+`--workdir ${workspace}` with `--agent-socket ${shell_socket}`,
+moving Bash from disabled tools to enabled tools (immediately after edit).
+Do not change any session limits or credentials. The actual profile, broker
+digest and invocation binding are retained in each attempt. If startup or
+shutdown fails, ACT refuses a successful candidate; there is no host fallback.

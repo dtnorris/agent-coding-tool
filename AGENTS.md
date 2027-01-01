@@ -19,6 +19,16 @@ Read the complete skill before proposing or implementing changes. If
 inaccessible, disclose that limitation; do not claim to have applied an unread
 skill. For reproducible work, record the skill revision used when relevant.
 
+## Implementation Language
+
+Ruby is the default implementation language for ACT, including production
+code, CLI commands, orchestration, process supervision, and associated tests.
+
+Use another language only where an external integration, native SDK, or
+diagnostic requirement provides a concrete technical justification. Document
+the exception and avoid introducing unnecessary runtime dependencies or
+duplicating functionality available in Ruby.
+
 ## Canonical Planning Standard
 
 For substantial engineering planning, architectural changes, multi-agent coordination, task decomposition, integration planning, or stalled-work recovery, read and apply the canonical [Agentic Task Planning](https://github.com/dtnorris/agent-skills/blob/main/skills/agentic-task-planning/SKILL.md) skill.

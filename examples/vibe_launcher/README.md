@@ -477,6 +477,12 @@ receives the provider key. The broker stops before candidate preservation.
 Repository scope rules, task-specific constraints, and host validation remain
 authoritative; this does not grant live-service or Git publication authority.
 
+The confinement diagnostic (`test/native_shell_confinement.py`) intentionally
+uses Vibe's existing Python runtime to exercise its native sandbox RPC client
+and helper. Reimplementing that client in Ruby would test our interpretation
+of the protocol rather than actual Vibe interoperability. This is a targeted
+exception to ACT's Ruby implementation standard in [AGENTS.md](../../AGENTS.md).
+
 Before enabling the standing shell policy, run the production broker integration
 gate on the approved macOS host (synthetic fixtures only, no inference):
 
@@ -496,7 +502,7 @@ reference. Update the approved argv template by replacing
 `--workdir ${workspace}` with `--agent-socket ${shell_socket}`,
 moving Bash from disabled tools to enabled tools (immediately after edit).
 Do not change any session limits or credentials. The actual profile, broker
-digest and invocation binding are retained in each attempt. Python is used
-only to discover the pinned Vibe interpreter paths and run Vibe's own helper,
-not to implement the ACT broker. If startup or
-shutdown fails, ACT refuses a successful candidate; there is no host fallback.
+digest and invocation binding are retained in each attempt. ACT queries the
+pinned Vibe interpreter for its runtime paths; the production broker and
+process supervision remain Ruby. If startup or shutdown fails, ACT refuses
+a successful candidate; there is no host fallback.

@@ -754,9 +754,14 @@ module VibeLauncher
       ["--workdir", @workspace]
     end
 
+    # Returns the credential-free version probe arguments for ordinary launches.
+    def version_arguments
+      ["--version"]
+    end
+
     # Runs only version and help, with no credential and no inference prompt.
     def preflight_vibe
-      version = run_command([@executables["vibe"]["path"], "--version"], vibe_env(false), 10.0)
+      version = run_command([@executables["vibe"]["path"], *version_arguments], vibe_env(false), 10.0)
       write_capture("preflight-version", version)
       unless version.code == 0 && version.stdout.strip == "vibe #{VIBE_VERSION}" && version.stderr.empty? &&
              !version.timed_out && !version.interrupted && !version.stdout_truncated && !version.stderr_truncated

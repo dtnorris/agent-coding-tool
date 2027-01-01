@@ -49,10 +49,13 @@ class NativeVibeWorkerTest < Minitest::Test
         return observe_git(argv, args, cwd)
       end
       check(argv.first == @vibe)
-      if argv.drop(1) == ["--version"] || argv.drop(1) == ["--help"]
-        check(!env.key?(Worker::CREDENTIAL_ENV) && seconds == 10.0)
-        help = VibeLauncher::REQUIRED_HELP + (@shell ? ["--agent-socket"] : [])
-        out = argv.last == "--version" ? "vibe 3.2.9\n" : help.join(" ")
+      version = @shell ? ["--agent-socket", "/dev/null", "--version"] : ["--version"]
+      if argv.drop(1) == version || argv.drop(1) == ["--help"]
+        check(!env.key?(Worker::CREDENTIAL_ENV) && !env.key?("MISTRAL_API_KEY") && seconds == 10.0)
+        if argv.drop(1) == version && @mode == :unsupported_socket
+          return result(argv, "", 1, "error: unexpected argument '--agent-socket' found")
+        end
+        out = argv.last == "--version" ? "vibe 3.2.9\n" : VibeLauncher::REQUIRED_HELP.join(" ")
         return result(argv, out)
       end
       check(env[Worker::CREDENTIAL_ENV] == KEY && !env.key?("MISTRAL_API_KEY"))
@@ -361,7 +364,13 @@ class NativeVibeWorkerTest < Minitest::Test
   # Verifies the policy opt-in does not grant other tools or bypass consent,
   # and that a Bash journal can produce a normal baseline-bound candidate.
   def test_confined_shell_native_contract
+    [nil, :unsupported_socket].each { |mode| check_shell_preflight(mode) }
+  end
+
+  # Exercise both CLI parser outcomes with fresh evidence and hidden socket help.
+  def check_shell_preflight(mode)
     fixture do
+      @runner.mode = mode
       @policy["shell"] = { "python" => "/synthetic/bin/python", "python_sha256" => "a" * 64,
                            "sandbox_exec_sha256" => "b" * 64 }
       write_policy
@@ -379,6 +388,12 @@ class NativeVibeWorkerTest < Minitest::Test
         @runner.shell = FakeShell.new
         shell_class.stub(:new, @runner.shell) do
           instance = worker
+          if mode == :unsupported_socket
+            assert_match(/version preflight failed/, assert_raises(Error) { prepare(instance) }.message)
+            refute @runner.shell.started
+            assert_equal 0, @runner.attempts
+            next
+          end
           actual = prepare(instance)
           assert_includes actual, "--agent-socket"
           refute_includes actual, "--workdir"

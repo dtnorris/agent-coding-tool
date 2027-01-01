@@ -620,12 +620,10 @@ module AgentCodingTool
         "No network, Git administration, MCP, connector, subagent or background actions.\n"
     end
 
-    # Requires actual socket support before a shell attempt can be reserved.
-    def preflight_vibe
-      super
-      if @shell && !File.binread(File.join(@evidence_dir, "preflight-help.stdout")).include?("--agent-socket")
-        raise VibeLauncher::Error, "Vibe agent socket unavailable"
-      end
+    # Vibe 3.2.9 hides --agent-socket from help. Put it before --version so
+    # the CLI must parse it before exiting, without starting a session.
+    def version_arguments
+      @shell ? ["--agent-socket", File::NULL, "--version"] : super
     end
 
     # Limits the portable path grammar; explicit byte approval permits tracked

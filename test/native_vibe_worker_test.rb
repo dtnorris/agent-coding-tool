@@ -8,6 +8,7 @@ require "tmpdir"
 require "fileutils"
 require_relative "../lib/agent_coding_tool"
 require_relative "../lib/agent_coding_tool/native_vibe_worker"
+require_relative "../examples/vibe_launcher/test/fixtures/tool_evidence"
 
 # Uses real files, policy validation, prepared copies, export parsing, candidate
 # normalization and retained evidence. Only external Git and Vibe calls are
@@ -156,12 +157,18 @@ class NativeVibeWorkerTest < Minitest::Test
       out = option(argv, "--output-dir")
       FileUtils.mkdir_p(File.join(out, "session"))
       record = { "type" => "effect", "toolName" => @shell ? "file_system.bash" : "file_system.write_file" }
-      File.write(File.join(out, "session/0001.jsonl"), JSON.generate(record) + "\n")
+      journal = [record]
+      if @shell
+        effects, @export["warnings"] = ToolEvidence.attempt
+        @export["steps"] = 90
+        journal.concat(ToolEvidence.journal(effects))
+      end
+      File.write(File.join(out, "session/0001.jsonl"), journal.map { |row| JSON.generate(row) + "\n" }.join)
       File.write(File.join(out, "export.json"), JSON.generate(@export))
       final = [{ "id" => "a", "sessionId" => "synthetic-session", "turnId" => "t",
                  "createdAt" => time, "updatedAt" => time, "generationStatus" => "completed", "type" => "message",
                  "role" => "assistant", "content" => [{ "type" => "text", "text" => "Candidate. Host tests not run." }] }]
-      final.unshift(record) if @shell
+      final.unshift(record, *effects) if @shell
       simulate_plugin_cache(out) if @mode == :internal_links
       simulate_plugin_cache(out, external: @external_link_target) if @mode == :external_link
       result(argv, JSON.generate(final))
@@ -954,6 +961,30 @@ class NativeVibeWorkerTest < Minitest::Test
         File.write(path, value)
         assert_raises(VibeLauncher::Error) { instance.send(:validate_success_evidence, @runner.export) }
       end
+      effects, warnings = ToolEvidence.attempt
+      records = ToolEvidence.journal(effects)
+      validate = lambda do |rows, notices|
+        File.write(path, rows.map { |row| JSON.generate(row) + "\n" }.join)
+        instance.send(:validate_success_evidence, @runner.export.merge("warnings" => notices))
+      end
+      validate.call(records, warnings)
+      assert_raises(VibeLauncher::Error) { validate.call(records, warnings.drop(1)) }
+      assert_raises(VibeLauncher::Error) { validate.call(records, warnings + [warnings.last]) }
+      assert_raises(VibeLauncher::Error) { validate.call([records.first.merge("type" => "other")], []) }
+      assert_raises(VibeLauncher::Error) { validate.call([records.first.merge("extra" => effects.first)], []) }
+      operation = records.first.dig("payload", "delta", 0)
+      operation.merge!("op" => "replace_entry", "id" => "mismatch")
+      assert_raises(VibeLauncher::Error) { validate.call([records.first], []) }
+      operation["id"] = operation.dig("entry", "id")
+      validate.call([records.first], [])
+      discovery = records.first.dig("payload", "delta", 0, "entry")
+      discovery["state"]["output"]["connectorNoticeCount"] = 1
+      assert_raises(VibeLauncher::Error) { validate.call([records.first], []) }
+      refusal = records.last.dig("payload", "delta", 0, "entry")
+      refusal["state"]["durationMs"] = 2
+      assert_raises(VibeLauncher::Error) { validate.call([records.last], [warnings.last]) }
+      refusal["state"] = { "status" => "completed", "decision" => "execute" }
+      assert_raises(VibeLauncher::Error) { validate.call([records.last], []) }
     end
   end
 

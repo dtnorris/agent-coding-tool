@@ -10,6 +10,7 @@ require "rbconfig"
 require "tmpdir"
 require_relative "../../../lib/agent_coding_tool"
 require_relative "../../../lib/agent_coding_tool/native_vibe_worker"
+require_relative "fixtures/tool_evidence"
 
 class NativeVibeLaunchTest < Minitest::Test
   ROOT = File.realpath(File.expand_path("../../..", __dir__))
@@ -145,10 +146,18 @@ class NativeVibeLaunchTest < Minitest::Test
         "createdAt" => now, "updatedAt" => now, "generationStatus" => "completed", "type" => "message",
         "role" => "assistant", "content" => [{ "type" => "text", "text" => "Synthetic candidate; host tests NOT RUN." }] }
     ]
-    if mode == :denied_tool
+    journal = [final[1]]
+    if %i[denied_tool unapproved_execution].include?(mode)
       denied = JSON.parse(File.binread(File.join(__dir__, "fixtures", "denied_tool.json")))
-      export["warnings"] = [denied.fetch("warning")]
-      final.insert(-2, denied.fetch("effect"))
+      effects, warnings = ToolEvidence.attempt
+      effects << denied.fetch("effect")
+      export["warnings"] = warnings + [denied.fetch("warning")]
+      journal.concat(ToolEvidence.journal(effects))
+      final.insert(-2, *effects)
+      if mode == :unapproved_execution
+        final.insert(-2, { "type" => "effect", "generationStatus" => "completed",
+                           "detail" => { "toolName" => "file_system.bash" }, "state" => { "status" => "completed" } })
+      end
     end
     script = <<~CODE
       #!#{RbConfig.ruby}
@@ -181,7 +190,7 @@ class NativeVibeLaunchTest < Minitest::Test
       out = option("--output-dir")
       Dir.mkdir(out)
       Dir.mkdir(File.join(out, "session"))
-      File.write(File.join(out, "session", "0000000000000001.jsonl"), JSON.generate("type" => "synthetic", "toolName" => "file_system.write_file") + "\\n")
+      File.write(File.join(out, "session", "0000000000000001.jsonl"), #{journal.map { |row| JSON.generate(row) + "\n" }.join.inspect})
       File.write(File.join(out, "export.json"), #{JSON.generate(export).inspect})
       puts #{JSON.generate(final).inspect}
     CODE
@@ -247,7 +256,7 @@ class NativeVibeLaunchTest < Minitest::Test
       assert_equal "exited", report.fetch("status")
       assert report.fetch("original_process_group_absent")
       assert_equal 1, report.dig("vibe_result", "inference_attempts")
-      assert_equal ["file_system.bash"], report.dig("vibe_result", "export", "warnings").map { |warning| warning.fetch("source") }
+      assert_equal Array.new(26, "file_system.bash"), report.dig("vibe_result", "export", "warnings").map { |warning| warning.fetch("source") }
       assert_equal true, report.fetch("final_valid")
       generated_path = File.join(report.fetch("fixture").fetch("path"), "vibe", "authorization.json")
       bytes = File.binread(generated_path)
@@ -403,12 +412,16 @@ class NativeVibeLaunchTest < Minitest::Test
 
   # Negative public journeys exercise actual strict export and path checks.
   def test_bad_export_and_scope_changes_never_yield_accepted_candidate
-    %i[bad_export read_only_change new_path unexpected_limit].each do |mode|
+    %i[bad_export read_only_change new_path unexpected_limit unapproved_execution].each do |mode|
       fixture do
         code, _out, err = cli(*configure_policy(mode: mode))
         assert_equal 2, code, err
         report = handoff
         assert_equal "invalid_final", report.fetch("status")
+        if mode == :unapproved_execution
+          assert_includes report.dig("vibe_result", "errors").join, "unapproved tool in final output"
+          refute report.fetch("final_valid")
+        end
         assert_equal 1, report.dig("vibe_result", "inference_attempts")
         assert_equal({}, report.fetch("vibe_candidates"))
         assert_empty Dir.glob("#{@data}-runs/T/*/*.patch")
